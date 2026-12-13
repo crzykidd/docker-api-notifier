@@ -5,6 +5,26 @@ workarounds — newest at top. One entry per decision.
 
 ---
 
+## 2026-12-13 — `docker_health`: normalize `health_status` events, no dedupe
+
+- **Normalization.** Docker's event Action is `health_status: <status>`
+  (spacing varies by version). `main._normalize_action` maps anything
+  starting with `health_status` to the plain action `health_status`, added
+  to `WATCHED_DOCKER_ACTIONS` (so STD triggers include it; DNS triggers,
+  `{boot, start}`, do not). The status itself is read from container
+  inspect, not parsed from the action text.
+- **No dedupe.** Checked moby `daemon/health.go` (`handleProbeResult`):
+  the event is logged only `if oldStatus != current`, i.e. once per
+  transition, not per probe. A last-sent-status map per container would
+  add state and a destroy cleanup for nothing. If a future Docker version
+  ever emitted per probe, add a small dict keyed by container id.
+- **Rejected:** watching `exec_start`/`exec_die` (healthchecks produce them
+  constantly); parsing the status out of the action string.
+- **Wire.** Containers with no healthcheck send `"none"` explicitly
+  because STD reads absent/null as "not reported" and keeps its old value.
+
+---
+
 ## 2026-11-22 — SIGTERM handler; one weekly Dependabot PR with CI on it
 
 - **SIGTERM.** As PID 1 in a container Python has no default SIGTERM

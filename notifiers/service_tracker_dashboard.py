@@ -50,6 +50,10 @@ _PASSTHROUGH = {
     # v0.12.0+ only; the notifier sends it only when STD's /api/v1/meta
     # advertises the "image_info" feature (see image_info_supported()).
     "image_info",
+    # v0.8.0: Docker's HEALTHCHECK result (starting/healthy/unhealthy/none).
+    # Consumed by STD v0.14.0+ only; sent only when /api/v1/meta advertises
+    # the "docker_health" feature.
+    "docker_health",
 }
 
 # Keys in the canonical schema that need type coercion from string.
@@ -166,16 +170,18 @@ def is_configured():
 # STD's schema forbids unknown keys, so a gated field may only be sent to an
 # STD that advertises it: `image_info` (STD 0.12.0+) and `network_details`
 # (the driver/ip_address/ipv6_address/mac_address keys of a networks item,
-# STD 0.13.0+). The answer is cached and shared between the event loop and
+# STD 0.13.0+) and `docker_health` (the container's Docker healthcheck
+# result, STD 0.14.0+). The answer is cached and shared between the event loop and
 # the refresh-loop thread, hence the lock. It is re-checked when the
 # X-STD-API-Revision header on a register response changes, or after a
 # register 400 that rejects a gated feature.
 
-FEATURES = ("image_info", "network_details")
+FEATURES = ("image_info", "network_details", "docker_health")
 
 _UNSUPPORTED_HINT = {
     "image_info": "upgrade STD to 0.12.0+ for image digest checks",
     "network_details": "upgrade STD to 0.13.0+ for network details",
+    "docker_health": "upgrade STD to 0.14.0+ for Docker healthcheck status",
 }
 
 # After a failed /meta check, try again no sooner than this (seconds) when
@@ -189,6 +195,7 @@ _state = {
     "features": None,          # list of str once /meta answered
     "image_info_supported": False,
     "network_details_supported": False,
+    "docker_health_supported": False,
     "last_check": None,        # epoch seconds of the last /meta attempt
     "last_check_ok": False,
     # feature -> API revision at which STD 400'd that feature
@@ -374,12 +381,16 @@ def _rejected_features(response):
         return out
     if "image_info" in (body.get("unknown_keys") or []):
         out.add("image_info")
+    if "docker_health" in (body.get("unknown_keys") or []):
+        out.add("docker_health")
     for detail in body.get("details") or []:
         loc = detail.get("loc") if isinstance(detail, dict) else None
         if not isinstance(loc, (list, tuple)) or not loc:
             continue
         if loc[0] == "image_info":
             out.add("image_info")
+        elif loc[0] == "docker_health":
+            out.add("docker_health")
         elif (
             loc[0] == "networks"
             and len(loc) >= 3
@@ -410,6 +421,8 @@ def _post_register(endpoint, payload, headers, container_name):
             present = set()
             if "image_info" in payload:
                 present.add("image_info")
+            if "docker_health" in payload:
+                present.add("docker_health")
             if _has_network_details(payload.get("networks")):
                 present.add("network_details")
             blamed &= present
@@ -427,6 +440,8 @@ def _post_register(endpoint, payload, headers, container_name):
                 stripped = dict(payload)
                 if "image_info" in blamed:
                     stripped.pop("image_info", None)
+                if "docker_health" in blamed:
+                    stripped.pop("docker_health", None)
                 if "network_details" in blamed:
                     stripped["networks"] = _reduce_networks(payload["networks"])
                 return post_with_retry(endpoint, stripped, headers)
@@ -463,6 +478,10 @@ def register(**kwargs):
     # Defensive: never send image_info to an STD that has not advertised it.
     if kwargs.get("image_info") is not None and not image_info_supported():
         kwargs.pop("image_info")
+
+    # And docker_health: STD < 0.14.0 400s on the unknown key.
+    if kwargs.get("docker_health") is not None and not feature_supported("docker_health"):
+        kwargs.pop("docker_health")
 
     # Likewise for the per-network details: STD < 0.13.0 400s on them.
     networks = kwargs.get("networks")

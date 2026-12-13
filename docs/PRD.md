@@ -30,6 +30,8 @@
 | 0.20    | 2026-11-22 | Unreleased (targets v0.7.0) — §4.2: optional `HEALTH_ALLOWED_IPS` client-IP allowlist for `/healthz` (IPs/CIDRs, loopback always allowed, 403 for others, fail closed when every entry is invalid). No wire-contract change. |
 | 0.21    | 2026-11-22 | Release prep for v0.7.0. §5 bumped to v0.7.0. Ships the `/healthz` IP allowlist (`HEALTH_ALLOWED_IPS`), the production compose example, the Alpine base image, the DNS unchanged-record skip, and the log cleanup. No wire-contract change. |
 | 0.22    | 2026-11-23 | Release prep for v0.7.1. §5 bumped to v0.7.1. Patch: the notifier exits cleanly on SIGTERM (`docker stop` no longer waits out the grace period); CI actions updated and Dependabot grouped into one weekly PR. No wire-contract change. |
+| 0.23    | 2026-12-13 | Unreleased (targets v0.8.0) — `docker_health` (Docker healthcheck result) sent to STD v0.14.0+, gated on STD's `/api/v1/meta` feature `docker_health` (API revision 9). New §9.6; §3.3 gains the `docker_health` kwarg; `health_status` container events now trigger the STD notifier. §10: "Health check of notifier itself" marked resolved (`/healthz`, v0.5.0). |
+| 0.24    | 2026-12-13 | Release prep for v0.8.0. §5 bumped to v0.8.0. Ships `docker_health` (Docker healthcheck result) to STD v0.14.0+, gated on the `docker_health` meta feature. Extends the wire contract (additive, gated). |
 
 ---
 
@@ -39,7 +41,7 @@
 2. [Scope](#2-scope)
 3. [Architecture](#3-architecture)
 4. [Configuration Model](#4-configuration-model)
-5. [Current State (v0.7.1)](#5-current-state-v071)
+5. [Current State (v0.8.0)](#5-current-state-v080)
 6. [v0.3.0 — Cleanup Release](#6-v030--cleanup-release)
 7. [Delivered in v0.4.0](#7-delivered-in-v040)
 8. [Versioning, Branches, and Releases](#8-versioning-branches-and-releases)
@@ -244,6 +246,7 @@ arguments guaranteed present:
 | `container_id` | str | Full Docker container ID |
 | `docker_host` | str | The host this notifier instance runs on |
 | `docker_status` | str | Container state (e.g. "running", "exited") |
+| `docker_health` | str | Docker healthcheck result: `starting`, `healthy`, `unhealthy`, or `none` (no `State.Health`). Added in v0.8.0; the STD notifier sends it only when STD advertises `docker_health` (§9.6); DNS ignores it. |
 | `image_name` | str | Image reference from container config |
 | `stack_name` | Optional[str] | `com.docker.compose.project` label or `None` |
 | `started_at` | str | ISO timestamp from container state |
@@ -382,9 +385,9 @@ gateway (e.g. `172.x.0.1`), which must then be listed.
 
 ---
 
-## 5. Current State (v0.7.1)
+## 5. Current State (v0.8.0)
 
-Tags shipped on `main`: v0.1.0 → v0.7.1. v0.3.0 (2026-05-12) resolved
+Tags shipped on `main`: v0.1.0 → v0.8.0. v0.3.0 (2026-05-12) resolved
 every issue listed in §5.2 below. v0.4.0 (2026-05-14) shipped the
 work originally scoped across three separate releases
 (v0.3.1 / v0.3.2 / v0.4.0); the consolidation is summarized in §7.
@@ -412,7 +415,10 @@ the image to Alpine without pip/setuptools/wheel, skips DNS records that
 already match, and logs each dispatch once. No wire-contract change.
 v0.7.1 (2026-11-23) makes the notifier exit cleanly on SIGTERM, so
 `docker stop` no longer waits out the grace period. No wire-contract
-change.
+change. v0.8.0 (2026-12-13) sends each container's Docker healthcheck
+result (`docker_health`) to STD v0.14.0+ (only when `/api/v1/meta`
+advertises `docker_health`) and reports healthcheck transitions
+immediately via Docker's `health_status` event.
 
 ### 5.1 What works today
 
@@ -860,6 +866,34 @@ characters; empty or invalid values are left out of the item.
 timeouts and 5xx only; a 4xx raises immediately. All outbound requests
 use a 10 s timeout (`retry.REQUEST_TIMEOUT_SECONDS`).
 
+### 9.6 Docker healthcheck (`docker_health`) — notifier v0.8.0 / STD v0.14.0+
+
+STD 0.14.0 (API revision 9) accepts an optional `docker_health`, one of
+`starting`, `healthy`, `unhealthy`, `none`, and advertises the feature
+`docker_health` in `/api/v1/meta`. STD fails its Container check on
+`unhealthy`. Absent or `null` means "not reported" (STD keeps the stored
+value), so a container with no healthcheck is sent as the explicit string
+`none`, never null.
+
+- Source: `container.attrs["State"]["Health"]["Status"]`; no `Health` key,
+  or an unrecognized status, gives `none` (unknown values logged once at
+  debug).
+- Gate: `register` drops the key unless `feature_supported("docker_health")`;
+  a 400 blaming it (`unknown_keys` or `details[].loc[0]`) retries once
+  without it and records the rejection per API revision. DNS never
+  receives it.
+- Events: Docker emits `health_status: <status>` (older/newer versions
+  differ on the space) **only when the status changes** (moby
+  `daemon/health.go`, `handleProbeResult`), so no dedupe state is kept.
+  `main._normalize_action` maps any `health_status…` action to
+  `health_status`, which is in the STD triggers only. `exec_start` /
+  `exec_die` are deliberately not watched (healthchecks emit them
+  constantly). The 60 s refresh loop remains the safety net.
+- No new socket-proxy permission: events and container inspect are
+  already required.
+
+**Pairing:** notifier v0.8.0 ↔ STD v0.14.0+; STD shipped first.
+
 ---
 
 ## 10. Open Questions
@@ -867,9 +901,8 @@ use a 10 s timeout (`retry.REQUEST_TIMEOUT_SECONDS`).
 - **Test coverage.** *Resolved:* a `pytest` suite under `tests/` fakes
   the Docker client and HTTP layer; CI runs it as the `Test` job. Grow
   it as behavior is added.
-- **Health check of notifier itself.** Currently the only liveness
-  signal is "the container is running." A `/health` endpoint or
-  heartbeat to STD might be valuable.
+- **Health check of notifier itself.** *Resolved* in v0.5.0 by the
+  `/healthz` endpoint (§4.2) and the image `HEALTHCHECK`.
 - **Backoff state across restarts.** Retry state is in-process. If the
   notifier crashes mid-burst it loses its retry queue. Probably
   acceptable for a homelab; flag for review if scale grows.

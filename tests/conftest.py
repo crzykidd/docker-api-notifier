@@ -31,6 +31,7 @@ def _fresh_state(monkeypatch):
         std._state.update(
             std_version=None, api_revision=None, features=None,
             image_info_supported=False, network_details_supported=False,
+            docker_health_supported=False,
             last_check=None, last_check_ok=False, rejected={},
         )
         std._flags.clear()
