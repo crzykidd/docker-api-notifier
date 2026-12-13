@@ -31,6 +31,7 @@
 | 0.21    | 2026-11-22 | Release prep for v0.7.0. §5 bumped to v0.7.0. Ships the `/healthz` IP allowlist (`HEALTH_ALLOWED_IPS`), the production compose example, the Alpine base image, the DNS unchanged-record skip, and the log cleanup. No wire-contract change. |
 | 0.22    | 2026-11-23 | Release prep for v0.7.1. §5 bumped to v0.7.1. Patch: the notifier exits cleanly on SIGTERM (`docker stop` no longer waits out the grace period); CI actions updated and Dependabot grouped into one weekly PR. No wire-contract change. |
 | 0.23    | 2026-12-13 | Unreleased (targets v0.8.0) — `docker_health` (Docker healthcheck result) sent to STD v0.14.0+, gated on STD's `/api/v1/meta` feature `docker_health` (API revision 9). New §9.6; §3.3 gains the `docker_health` kwarg; `health_status` container events now trigger the STD notifier. §10: "Health check of notifier itself" marked resolved (`/healthz`, v0.5.0). |
+| 0.24    | 2026-12-13 | Release prep for v0.8.0. §5 bumped to v0.8.0. Ships `docker_health` (Docker healthcheck result) to STD v0.14.0+, gated on the `docker_health` meta feature. Extends the wire contract (additive, gated). |
 
 ---
 
@@ -40,7 +41,7 @@
 2. [Scope](#2-scope)
 3. [Architecture](#3-architecture)
 4. [Configuration Model](#4-configuration-model)
-5. [Current State (v0.7.1)](#5-current-state-v071)
+5. [Current State (v0.8.0)](#5-current-state-v080)
 6. [v0.3.0 — Cleanup Release](#6-v030--cleanup-release)
 7. [Delivered in v0.4.0](#7-delivered-in-v040)
 8. [Versioning, Branches, and Releases](#8-versioning-branches-and-releases)
@@ -384,9 +385,9 @@ gateway (e.g. `172.x.0.1`), which must then be listed.
 
 ---
 
-## 5. Current State (v0.7.1)
+## 5. Current State (v0.8.0)
 
-Tags shipped on `main`: v0.1.0 → v0.7.1. v0.3.0 (2026-05-12) resolved
+Tags shipped on `main`: v0.1.0 → v0.8.0. v0.3.0 (2026-05-12) resolved
 every issue listed in §5.2 below. v0.4.0 (2026-05-14) shipped the
 work originally scoped across three separate releases
 (v0.3.1 / v0.3.2 / v0.4.0); the consolidation is summarized in §7.
@@ -414,7 +415,10 @@ the image to Alpine without pip/setuptools/wheel, skips DNS records that
 already match, and logs each dispatch once. No wire-contract change.
 v0.7.1 (2026-11-23) makes the notifier exit cleanly on SIGTERM, so
 `docker stop` no longer waits out the grace period. No wire-contract
-change.
+change. v0.8.0 (2026-12-13) sends each container's Docker healthcheck
+result (`docker_health`) to STD v0.14.0+ (only when `/api/v1/meta`
+advertises `docker_health`) and reports healthcheck transitions
+immediately via Docker's `health_status` event.
 
 ### 5.1 What works today
 

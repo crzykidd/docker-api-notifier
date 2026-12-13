@@ -197,9 +197,14 @@ rule come from the `code-checkin-and-pr` snippet above. Project extension:
 
 ## Build Status
 
-Current shipped release: **v0.7.1** (latest tag on `main`).
+Current shipped release: **v0.8.0** (latest tag on `main`).
 
-Work in flight is under `[Unreleased]` in `CHANGELOG.md`. v0.7.1 is a
+Work in flight is under `[Unreleased]` in `CHANGELOG.md`. v0.8.0 extends
+the STD wire contract with `docker_health` (the container's Docker
+healthcheck result: starting/healthy/unhealthy/none), sent only to STD
+v0.14.0+ that advertises `docker_health` via `/api/v1/meta` (API revision
+9); Docker `health_status` events trigger an immediate STD register (not
+DNS). Older STD never gets the key. v0.7.1 is a
 patch: the notifier exits cleanly on SIGTERM (`docker stop` used to wait
 out the grace period), CI actions are on current majors, and Dependabot
 opens one grouped PR a week. No wire-contract change. v0.7.0 does not
@@ -347,7 +352,7 @@ The notifier must keep older STD versions working:
   the field).
 - Notifier v0.6.0 added `networks[]` details, gated on `network_details`;
   pairs with STD v0.13.0+ (older STD gets name/aliases only).
-- Notifier v0.8.0 (unreleased) sends `docker_health` (Docker's healthcheck
+- Notifier v0.8.0 sends `docker_health` (Docker's healthcheck
   result: starting/healthy/unhealthy/none), gated on STD's `docker_health`
   feature (API revision 9); pairs with STD v0.14.0+. DNS never receives it.
 
