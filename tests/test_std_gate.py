@@ -211,7 +211,7 @@ def test_per_feature_support_from_meta(http):
     assert std.feature_supported("network_details") is True
     assert std.feature_supported("image_info") is True
     assert std.std_status()["features_supported"] == {
-        "image_info": True, "network_details": True}
+        "image_info": True, "network_details": True, "docker_health": False}
     http.get.return_value = _meta(["register", "image_info"])
     std.refresh_meta()
     assert std.feature_supported("network_details") is False
@@ -222,7 +222,7 @@ def test_per_feature_support_from_meta(http):
 
 def test_features_supported_is_null_before_first_check(http):
     assert std.std_status()["features_supported"] == {
-        "image_info": None, "network_details": None}
+        "image_info": None, "network_details": None, "docker_health": None}
 
 
 def test_network_details_sent_when_advertised(http):
@@ -347,3 +347,34 @@ def test_bad_int_dropped_with_warning(caplog):
 def test_skip_key_is_not_in_payload():
     out = std._to_canonical({"container_name": "web", "docker_host": "h", "skip": "true"})
     assert "skip" not in out
+
+
+# --- docker_health gate ---------------------------------------------------
+
+def test_docker_health_sent_when_advertised(http):
+    http.get.return_value = _meta(["register", "docker_health"], 9, "0.14.0")
+    _register(docker_health="unhealthy")
+    assert _sent_payloads(http)[0]["docker_health"] == "unhealthy"
+
+
+def test_docker_health_none_is_sent_as_string(http):
+    http.get.return_value = _meta(["register", "docker_health"], 9, "0.14.0")
+    _register(docker_health="none")
+    assert _sent_payloads(http)[0]["docker_health"] == "none"
+
+
+def test_docker_health_key_absent_on_older_std(http):
+    _register(docker_health="healthy")   # default meta: no docker_health
+    assert "docker_health" not in _sent_payloads(http)[0]
+
+
+def test_400_blaming_docker_health_retries_without_it(http):
+    http.get.return_value = _meta(["register", "docker_health"], 9, "0.14.0")
+    http.post.side_effect = [
+        _resp(400, {"unknown_keys": ["docker_health"], "details": []}),
+        _resp(200, {}, {"X-STD-API-Revision": "9"}),
+    ]
+    _register(docker_health="healthy")
+    sent = _sent_payloads(http)
+    assert "docker_health" in sent[0] and "docker_health" not in sent[1]
+    assert std.std_status()["docker_health_supported"] is False

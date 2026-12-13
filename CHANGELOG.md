@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The notifier now sends each container's Docker healthcheck result
+  (`starting`, `healthy`, `unhealthy`, or `none` when the container has no
+  healthcheck) to STD, so STD's Container check can fail on an `unhealthy`
+  container that is still running. Requires STD v0.14.0+; it is sent only
+  when STD advertises `docker_health`, and older STD is unaffected. A
+  healthcheck status change is reported to STD immediately (Docker's
+  `health_status` event); no new docker-socket-proxy permission is needed.
+  `/healthz` lists `docker_health` under `features_supported`.
+
 ## [0.7.1] — 2026-11-23
 
 ### Fixed

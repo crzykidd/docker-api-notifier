@@ -49,7 +49,9 @@ every Docker host without it touching things you didn't ask it to touch.
 
 1. Scans every running container at startup ("boot" pass).
 2. Subscribes to the Docker event stream for ongoing changes (`start`,
-   `stop`, `die`, `pause`, `unpause`, `destroy`, `kill`, `update`).
+   `stop`, `die`, `pause`, `unpause`, `destroy`, `kill`, `update`, and
+   `health_status`, which Docker emits when a container's healthcheck
+   changes status; the last one only triggers STD, never DNS).
 3. Re-scans every running container on a periodic interval as a
    self-healing measure (default every 60 seconds). This loop only runs
    when STD is configured — it exists to re-report containers to STD,
@@ -117,6 +119,15 @@ notifier targets can be added without touching the core event loop.
 > macvlan/ipvlan and host-network port handling). Like `image_info` it is
 > sent only when STD's `/api/v1/meta` advertises `network_details`; older
 > STD gets just `name` and `aliases`, as before.
+>
+> **Notifier v0.8.0 sends the container's Docker healthcheck result
+> (`docker_health`) to STD v0.14.0 or later**, so STD's Container check
+> fails when a running container reports `unhealthy` (useful for sidecars
+> with no reachable port, such as Postgres or Redis). The value is
+> `starting`, `healthy`, `unhealthy`, or `none` (no healthcheck defined).
+> It is sent only when STD's `/api/v1/meta` advertises `docker_health`;
+> older STD simply never gets the key. Status changes are reported right
+> away (Docker's `health_status` event); the 60 s refresh is the safety net.
 
 | Variable                     | Required | Default | Description |
 |------------------------------|----------|---------|-------------|
@@ -176,7 +187,7 @@ applies its own defaults for anything you don't.
 
 **Reserved keys.** A `dockernotifier.std.<key>` label whose key is something
 the notifier sends itself (`container_name`, `container_id`, `docker_host`,
-`docker_status`, `image_name`, `stack_name`, `started_at`, `action`,
+`docker_status`, `docker_health` (STD only), `image_name`, `stack_name`, `started_at`, `action`,
 `networks`, `exposed_ports`, `published_ports`, `host`, `image_info`,
 `exposure_observations`, `timestamp`) is ignored with a warning. To set the
 host name use `HOST_NAME_OVERRIDE`, not `dockernotifier.std.host`.
@@ -346,7 +357,7 @@ notifier only ever reads, so the proxy can stay read-only (`POST=0`).
 | Proxy setting | Needed for | If it is `0` |
 |---|---|---|
 | `CONTAINERS=1` | Listing and inspecting containers | The notifier cannot work |
-| `EVENTS=1` | The container event stream | The notifier cannot work |
+| `EVENTS=1` | The container event stream (including `health_status`) | The notifier cannot work |
 | `NETWORKS=1` | Each network's driver, sent to STD 0.13.0+ as network details | The proxy answers 403; networks still reach STD (name, aliases, addresses) but without `driver`, so STD cannot recognise macvlan, ipvlan or host networks |
 | `IMAGES=1` | The running image's digests, sent to STD 0.12.0+ as `image_info` | The proxy answers 403; STD's image-digest update check gets no data |
 | `PING=1`, `VERSION=1`, `INFO=1` | Harmless; used by the health check | |
@@ -435,7 +446,8 @@ if you probe from the host itself.
     "service_tracker_dashboard": {
       "configured": true, "std_version": "0.12.0", "api_revision": 5,
       "image_info_supported": true,
-      "features_supported": {"image_info": true, "network_details": true},
+      "features_supported": {"image_info": true, "network_details": true,
+                              "docker_health": true},
       "last_success_at": "2026-11-21T22:59:30Z",
       "last_error_at": null, "last_error": null,
       "success_count": 40, "error_count": 0}
@@ -457,7 +469,7 @@ if you probe from the host itself.
   `last_error` is a short, credential-scrubbed string. `std_version`,
   `api_revision` and `image_info_supported` are `null` until the first STD
   `/api/v1/meta` check; `features_supported` holds one boolean per gated STD
-  feature (`image_info`, `network_details`), each `null` until that check.
+  feature (`image_info`, `network_details`, `docker_health`), each `null` until that check.
 - `docker_permissions` reports the latest outcome of the notifier's two
   optional Docker lookups, `networks` and `images`: `"ok"`, `"denied"` (Docker
   answered 403, typically a socket proxy without `NETWORKS=1` / `IMAGES=1`;

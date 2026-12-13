@@ -347,6 +347,9 @@ The notifier must keep older STD versions working:
   the field).
 - Notifier v0.6.0 added `networks[]` details, gated on `network_details`;
   pairs with STD v0.13.0+ (older STD gets name/aliases only).
+- Notifier v0.8.0 (unreleased) sends `docker_health` (Docker's healthcheck
+  result: starting/healthy/unhealthy/none), gated on STD's `docker_health`
+  feature (API revision 9); pairs with STD v0.14.0+. DNS never receives it.
 
 ## Notifier Module Conventions
 

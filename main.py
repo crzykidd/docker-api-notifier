@@ -79,6 +79,9 @@ INTERPRETER_LOAD_RESULT = interpreter_loader.load_interpreters()
 WATCHED_DOCKER_ACTIONS = frozenset({
     "start", "stop", "die", "pause", "unpause",
     "destroy", "kill", "update",
+    # Docker emits "health_status: <status>" (normalized to this by
+    # _normalize_action) once per healthcheck status transition.
+    "health_status",
 })
 
 # Synthetic actions the notifier injects (not from Docker).
@@ -90,6 +93,33 @@ NOTIFIER_TRIGGERS = {
     "dns": {"boot", "start"},
     "service-tracker-dashboard": WATCHED_DOCKER_ACTIONS | SYNTHETIC_ACTIONS,
 }
+
+
+def _normalize_action(action):
+    """Map Docker's "health_status: unhealthy" (some versions: "health_status:unhealthy")
+    to the plain watched action "health_status"; anything else is unchanged."""
+    if isinstance(action, str) and action.startswith("health_status"):
+        return "health_status"
+    return action
+
+
+_DOCKER_HEALTH_VALUES = frozenset({"starting", "healthy", "unhealthy"})
+_warned_health_values = set()
+
+
+def _extract_docker_health(container_attrs):
+    """Docker's HEALTHCHECK status: starting, healthy, unhealthy, or "none"
+    (no healthcheck, i.e. no State.Health). Unknown values count as "none"."""
+    health_state = (container_attrs.get("State") or {}).get("Health")
+    if not health_state:
+        return "none"
+    status = health_state.get("Status")
+    if status in _DOCKER_HEALTH_VALUES:
+        return status
+    if status not in _warned_health_values:
+        _warned_health_values.add(status)
+        logger.debug(f"Unknown Docker health status {status!r}; reporting 'none'")
+    return "none"
 
 
 def is_trigger_enabled(notifier, action):
@@ -205,6 +235,8 @@ def handle_container_event(container, docker_host, action):
         "container_id": container.id,
         "docker_host": docker_host,
         "docker_status": container.attrs["State"]["Status"],
+        # Sent to STD only (gated on its "docker_health" feature); DNS ignores it.
+        "docker_health": _extract_docker_health(container.attrs),
         "image_name": container.attrs["Config"]["Image"],
         "stack_name": labels.get("com.docker.compose.project"),
         "started_at": container.attrs["State"]["StartedAt"],
@@ -377,7 +409,7 @@ def main():
         for event in client.events(decode=True):
             if event.get("Type") != "container":
                 continue
-            action = event.get("Action")
+            action = _normalize_action(event.get("Action"))
             if action not in WATCHED_DOCKER_ACTIONS:
                 continue
             container_id = event.get("Actor", {}).get("ID") or event.get("id")
