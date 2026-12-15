@@ -48,6 +48,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `TECHNITIUM_API_TOKEN` and `PIHOLE_PASSWORD` are masked in
   logs and `/healthz` error text.
 
+### Deprecated
+- `DNS_SERVER_URL`, `DNS_SERVER_API_TOKEN` and `DNS_SERVER_TYPE`, in favor
+  of `TECHNITIUM_URL` / `TECHNITIUM_API_TOKEN` and `PIHOLE_URL` /
+  `PIHOLE_PASSWORD`. They still work unchanged; a future release will log a
+  startup warning first, and only a later one removes them. The README has
+  a migration table (Migrating from `DNS_SERVER_*`), and the compose
+  examples now use the new names.
+
 ### Changed
 - `DNS_SERVER_TYPE` now selects which backend the `DNS_SERVER_URL` /
   `DNS_SERVER_API_TOKEN` pair configures. Unset or `Technitium` keeps

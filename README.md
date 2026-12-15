@@ -96,14 +96,62 @@ notifier targets can be added without touching the core event loop.
 |-------------------------|----------|-------------|
 | `TECHNITIUM_URL`        | Yes (for Technitium) | Base URL of the Technitium server, e.g. `http://dns.example.com:5380`. The old full `.../api/zones/records/add` URL is also accepted, and a reverse-proxy path prefix (`http://proxy/technitium`) is kept. |
 | `TECHNITIUM_API_TOKEN`  | Yes (for Technitium) | API token for the Technitium server. |
-| `DNS_SERVER_URL`        | Legacy   | Older name for the URL (base or full add URL). Still supported; feeds the backend named by `DNS_SERVER_TYPE`. |
-| `DNS_SERVER_API_TOKEN`  | Legacy   | Older name for the token. Needs `DNS_SERVER_URL`. |
-| `DNS_SERVER_TYPE`       | No       | Which backend the `DNS_SERVER_URL` / `DNS_SERVER_API_TOKEN` pair configures. Unset or starting with `technitium` (any case) = Technitium. `pihole` or `pi-hole` = Pi-hole. Any other text is treated as Technitium with a startup warning. |
+| `DNS_SERVER_URL`        | Deprecated | Older name for the URL (base or full add URL). Still works; feeds the backend named by `DNS_SERVER_TYPE`. See [Migrating from `DNS_SERVER_*`](#migrating-from-dns_server_). |
+| `DNS_SERVER_API_TOKEN`  | Deprecated | Older name for the token / password. Needs `DNS_SERVER_URL`. |
+| `DNS_SERVER_TYPE`       | Deprecated | Which backend the `DNS_SERVER_URL` / `DNS_SERVER_API_TOKEN` pair configures. Unset or starting with `technitium` (any case) = Technitium. `pihole` or `pi-hole` = Pi-hole. Any other text is treated as Technitium with a startup warning. Not needed with the new variable names. |
 
 If both `TECHNITIUM_URL`/`TECHNITIUM_API_TOKEN` and the legacy pair are set,
 the `TECHNITIUM_*` values win and a warning is logged. The active DNS
 backends (name and URL, never the token) are logged once at startup. A
 container with the `dns` opt-in label is sent to every active backend.
+
+#### Migrating from `DNS_SERVER_*`
+
+`DNS_SERVER_URL`, `DNS_SERVER_API_TOKEN` and `DNS_SERVER_TYPE` are
+**deprecated** but still fully supported: an existing install keeps
+working with no change. A future release will first log a deprecation
+warning at startup, and only a later one will remove them; both steps will
+be announced in the CHANGELOG. New setups should use the per-backend names,
+and existing ones can switch at any time:
+
+| Today | Change to |
+|---|---|
+| `DNS_SERVER_TYPE=Technitium` (or unset) | remove it |
+| `DNS_SERVER_URL=http://dns:5380/api/zones/records/add` | `TECHNITIUM_URL=http://dns:5380` (the full URL also still works) |
+| `DNS_SERVER_API_TOKEN=<token>` | `TECHNITIUM_API_TOKEN=<token>` |
+| `DNS_SERVER_TYPE=pihole` + `DNS_SERVER_URL` / `DNS_SERVER_API_TOKEN` | `PIHOLE_URL` / `PIHOLE_PASSWORD`, and remove `DNS_SERVER_TYPE` |
+
+**Replace, don't add.** If the old and new names for the same server are
+both set, the new ones win and a warning is logged every start. After
+switching, the startup log line listing the active DNS backends should
+show the same server(s) as before.
+
+#### Running Technitium and Pi-hole together
+
+Set both servers' variables in the same notifier; there is no need for a
+second notifier container (which would also report every container to STD
+twice):
+
+```yaml
+      TECHNITIUM_URL: http://dns.example.com:5380
+      TECHNITIUM_API_TOKEN: ${TECHNITIUM_API_TOKEN}
+      PIHOLE_URL: http://pihole.example.com
+      PIHOLE_PASSWORD: ${PIHOLE_PASSWORD}
+      DNS_OVERWRITE: owned        # optional, see DNS overwrite modes
+```
+
+Every container with `dns` in `dockernotifier.notifiers` gets the same
+CNAME on both servers, using the same `dockernotifier.dns.*` labels. Each
+server succeeds or fails on its own: one being down does not stop the
+other or STD. An existing install on the deprecated names can simply add
+the two `PIHOLE_*` variables (the old pair keeps meaning Technitium); one
+deprecated pair can only configure one server.
+
+Check each server's results in `/healthz` under
+`notifiers.dns.backends.technitium` and `notifiers.dns.backends.pihole`
+(`last_success_at`, `last_error`, `skipped_conflicts`, ...). In the log,
+Pi-hole lines say `Pi-hole` or `(pihole)`; the startup line `DNS backends
+active: ...` lists both servers.
 
 ### Pi-hole DNS
 
@@ -117,8 +165,8 @@ alongside Technitium.
 | `PIHOLE_URL`      | Yes (for Pi-hole) | Base URL, e.g. `http://pihole.example.com`. A trailing `/`, `/admin` or `/api` is stripped. Prefer plain `http://` on a trusted network: TLS certificates are verified, so an `https://` URL needs a certificate the container trusts. |
 | `PIHOLE_PASSWORD` | Yes (for Pi-hole) | An **app password** (Settings -> Web interface / API -> Configure app password) or the admin password. |
 
-Or use the legacy pair: `DNS_SERVER_URL` + `DNS_SERVER_API_TOKEN` (the
-password) with `DNS_SERVER_TYPE=pihole`.
+The deprecated pair `DNS_SERVER_URL` + `DNS_SERVER_API_TOKEN` (the
+password) with `DNS_SERVER_TYPE=pihole` also works; prefer the names above.
 
 Things to know:
 
@@ -127,6 +175,10 @@ Things to know:
   setting to change. Setting it (Settings -> All settings -> Webserver and
   API) is the alternative to using the admin password. The "apply changes"
   restart also needs `webserver.api.allow_destructive` (true by default).
+- **Pi-hole keeps one app password.** Generating a new one (in the web UI,
+  or `GET /api/auth/app`, which makes a new one on *every* call) replaces
+  the old one and ends its sessions, so the notifier starts getting 401s.
+  Generate it once, save it, and put the same value in `PIHOLE_PASSWORD`.
 - **The CNAME target must be local.** Pi-hole (dnsmasq) only serves a CNAME
   whose target it knows itself, so add a *Local DNS record* (A) for
   `<host>.<dockerdomain>` for each Docker host. The notifier does not
@@ -385,10 +437,11 @@ services:
     image: ghcr.io/crzykidd/docker-api-notifier:latest
     container_name: docker-api-notifier
     environment:
-      # Legacy names; TECHNITIUM_URL / TECHNITIUM_API_TOKEN also work (base URL).
-      - DNS_SERVER_TYPE=Technitium
-      - DNS_SERVER_URL=http://dns.example.com:5380/api/zones/records/add
-      - DNS_SERVER_API_TOKEN=TOKENFROMDNSSERVER
+      - TECHNITIUM_URL=http://dns.example.com:5380
+      - TECHNITIUM_API_TOKEN=TOKENFROMDNSSERVER
+      # Pi-hole v6 (alongside or instead of Technitium):
+      # - PIHOLE_URL=http://pihole.example.com
+      # - PIHOLE_PASSWORD=APPPASSWORD
       - STD_URL=http://std.example.com:8815
       - STD_API_TOKEN=TOKENFROMSTDSERVER
       - TZ=America/Los_Angeles

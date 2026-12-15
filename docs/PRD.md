@@ -32,9 +32,10 @@
 | 0.22    | 2026-11-23 | Release prep for v0.7.1. §5 bumped to v0.7.1. Patch: the notifier exits cleanly on SIGTERM (`docker stop` no longer waits out the grace period); CI actions updated and Dependabot grouped into one weekly PR. No wire-contract change. |
 | 0.23    | 2026-12-13 | Unreleased (targets v0.8.0) — `docker_health` (Docker healthcheck result) sent to STD v0.14.0+, gated on STD's `/api/v1/meta` feature `docker_health` (API revision 9). New §9.6; §3.3 gains the `docker_health` kwarg; `health_status` container events now trigger the STD notifier. §10: "Health check of notifier itself" marked resolved (`/healthz`, v0.5.0). |
 | 0.24    | 2026-12-13 | Release prep for v0.8.0. §5 bumped to v0.8.0. Ships `docker_health` (Docker healthcheck result) to STD v0.14.0+, gated on the `docker_health` meta feature. Extends the wire contract (additive, gated). |
-| 0.27    | 2026-12-15 | Unreleased (targets v0.9.0) — §4: Pi-hole v6 DNS backend (`PIHOLE_URL` + `PIHOLE_PASSWORD`, or the legacy pair with `DNS_SERVER_TYPE=pihole`): local CNAMEs via the REST API, boot changes batched into one FTL restart with a `/config/pihole-restart-pending` marker, ownership by target suffix. "Pi-hole (planned)" removed. No STD wire-contract change. |
-| 0.26    | 2026-12-15 | Unreleased (targets v0.9.0) — §4: new `DNS_OVERWRITE` (`all`/`owned`/`never`) policy with the backend-neutral `decide()` helper, fail-closed lookups, and `skipped_conflicts` / `last_skipped_at` in `/healthz` `dns.backends`. No STD wire-contract change. |
 | 0.25    | 2026-12-15 | Unreleased (targets v0.9.0) — DNS becomes a list of pluggable backends (`dns_backends.py`: `DnsBackend` interface with `register` / `begin_boot` / `end_boot` / `shutdown`, an env-driven resolver, fan-out helpers). Technitium moves onto it with no wire change. New env vars `TECHNITIUM_URL` (base URL; full add URL still accepted) and `TECHNITIUM_API_TOKEN`; the legacy `DNS_SERVER_URL`/`DNS_SERVER_API_TOKEN` pair feeds the backend named by `DNS_SERVER_TYPE`. §3, §3.1, §3.3, §4 and §4.2 updated; `/healthz` `notifiers.dns` gains a per-backend `backends` section. No STD wire-contract change. |
+| 0.26    | 2026-12-15 | Unreleased (targets v0.9.0) — §4: new `DNS_OVERWRITE` (`all`/`owned`/`never`) policy with the backend-neutral `decide()` helper, fail-closed lookups, and `skipped_conflicts` / `last_skipped_at` in `/healthz` `dns.backends`. No STD wire-contract change. |
+| 0.27    | 2026-12-15 | Unreleased (targets v0.9.0) — §4: Pi-hole v6 DNS backend (`PIHOLE_URL` + `PIHOLE_PASSWORD`, or the legacy pair with `DNS_SERVER_TYPE=pihole`): local CNAMEs via the REST API, boot changes batched into one FTL restart with a `/config/pihole-restart-pending` marker, ownership by target suffix. "Pi-hole (planned)" removed. No STD wire-contract change. |
+| 0.28    | 2026-12-15 | Unreleased (targets v0.9.0) — §4: `DNS_SERVER_URL` / `DNS_SERVER_API_TOKEN` / `DNS_SERVER_TYPE` marked deprecated (still supported; staged removal: startup warning first, removal later). Compose examples switched to `TECHNITIUM_*`. Revision rows 0.25–0.27 put back in ascending order. No STD wire-contract change. |
 
 ---
 
@@ -349,7 +350,9 @@ The legacy `DNS_SERVER_URL` + `DNS_SERVER_API_TOKEN` pair feeds the backend
 named by `DNS_SERVER_TYPE` (unset / `technitium*` / unrecognised text ->
 technitium, the last with a warning; `pihole` / `pi-hole` -> pihole). A
 backend's own vars win over the legacy pair, with a warning. One backend
-per type.
+per type. The legacy pair and `DNS_SERVER_TYPE` are **deprecated** (still
+supported); removal is staged: a startup deprecation warning in a later
+release, removal after that, each announced in the CHANGELOG.
 
 **DNS overwrite policy.** `DNS_OVERWRITE` = `all` (default) | `owned` |
 `never`, case-insensitive, one value for every backend; an unrecognised

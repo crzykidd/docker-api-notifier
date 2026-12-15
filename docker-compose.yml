@@ -3,9 +3,10 @@ services:
     build: .
     container_name: docker-api-notifier
     environment:
-      - DNS_SERVER_TYPE=Technitium
-      - DNS_SERVER_URL=${DNS_SERVER_URL}
-      - DNS_SERVER_API_TOKEN=${DNS_SERVER_API_TOKEN}
+      - TECHNITIUM_URL=${TECHNITIUM_URL}
+      - TECHNITIUM_API_TOKEN=${TECHNITIUM_API_TOKEN}
+#      - PIHOLE_URL=${PIHOLE_URL}
+#      - PIHOLE_PASSWORD=${PIHOLE_PASSWORD}
       - STD_URL=${STD_URL}
       - STD_API_TOKEN=${STD_API_TOKEN}
       - TZ=America/Los_Angeles
