@@ -78,11 +78,35 @@ def test_std_fields_come_from_gate_state(docker_ok):
                                       "docker_health": False}
 
 
-def test_dns_configured_reflects_env(docker_ok, monkeypatch):
-    monkeypatch.setenv("DNS_SERVER_URL", "http://dns.test")
+def test_dns_configured_reflects_backends(docker_ok):
     assert health.snapshot()[0]["notifiers"]["dns"]["configured"] is False
-    monkeypatch.setenv("DNS_SERVER_API_TOKEN", DNS_TOKEN)
-    assert health.snapshot()[0]["notifiers"]["dns"]["configured"] is True
+    health.configure(dns_backends=["technitium"])
+    d = health.snapshot()[0]["notifiers"]["dns"]
+    assert d["configured"] is True
+    assert d["backends"]["technitium"]["configured"] is True
+
+
+def test_dns_rollup_and_backends(docker_ok):
+    health.configure(dns_backends=["technitium", "pihole"])
+    health.record_success("dns.technitium")
+    health.record_success("dns.pihole")
+    health.record_error("dns.pihole", RuntimeError("older"))
+    health.record_error("dns.technitium", RuntimeError("newest"))
+    health._notifiers["dns.pihole"]["last_error_at"] = "2000-01-01T00:00:00Z"
+    d = health.snapshot()[0]["notifiers"]["dns"]
+    assert (d["success_count"], d["error_count"]) == (2, 2)
+    assert d["last_error"] == "RuntimeError: newest"
+    assert d["last_success_at"].endswith("Z")
+    assert d["backends"]["pihole"]["error_count"] == 1
+    assert d["backends"]["technitium"]["last_error"] == "RuntimeError: newest"
+    assert health.snapshot()[1] == 200
+
+
+@pytest.mark.parametrize("var", ["TECHNITIUM_API_TOKEN", "PIHOLE_PASSWORD",
+                                 "DNS_SERVER_API_TOKEN"])
+def test_sanitize_masks_dns_secrets(monkeypatch, var):
+    monkeypatch.setenv(var, "hunter2-secret")
+    assert "hunter2-secret" not in health.sanitize_error(RuntimeError("bad hunter2-secret"))
 
 
 def test_503_when_docker_unreachable():
@@ -112,9 +136,9 @@ def test_ping_is_cached(docker_ok):
 
 def test_downstream_errors_keep_200(docker_ok):
     for _ in range(3):
-        health.record_error("dns", requests.ConnectionError("dns unreachable"))
+        health.record_error("dns.technitium", requests.ConnectionError("dns unreachable"))
         health.record_error("service_tracker_dashboard", requests.Timeout("std slow"))
-    health.record_success("dns")
+    health.record_success("dns.technitium")
     body, code = health.snapshot()
     assert code == 200 and body["status"] == "ok"
     d = body["notifiers"]["dns"]
@@ -125,14 +149,13 @@ def test_downstream_errors_keep_200(docker_ok):
 
 
 def test_error_string_is_truncated():
-    health.record_error("dns", RuntimeError("x" * 1000))
+    health.record_error("dns.technitium", RuntimeError("x" * 1000))
     body = health.snapshot()[0]
     assert len(body["notifiers"]["dns"]["last_error"]) <= 200
 
 
 def test_no_secret_in_snapshot_even_from_exception_urls(docker_ok, monkeypatch):
-    monkeypatch.setenv("DNS_SERVER_URL", "http://dns.test/api")
-    monkeypatch.setenv("DNS_SERVER_API_TOKEN", DNS_TOKEN)
+    monkeypatch.setenv("TECHNITIUM_API_TOKEN", DNS_TOKEN)
     monkeypatch.setenv("STD_API_TOKEN", STD_TOKEN)
     # requests embeds the full URL (token in the query string) in errors.
     monkeypatch.setattr(dns.requests, "get", mock.Mock(
@@ -140,7 +163,7 @@ def test_no_secret_in_snapshot_even_from_exception_urls(docker_ok, monkeypatch):
             f"HTTPConnectionPool: Max retries exceeded with url: "
             f"/api?token={DNS_TOKEN}&domain=a.b (Caused by x)")))
     monkeypatch.setattr(dns._do_dns_update.retry, "sleep", lambda s: None)
-    dns.register(container_fqdn="a.b", zone="b", value="h.c", container_name="c")
+    dns.TechnitiumBackend("http://dns.test/api", DNS_TOKEN).register(container_fqdn="a.b", zone="b", value="h.c", container_name="c")
     monkeypatch.setattr(std.requests, "post", mock.Mock(
         side_effect=requests.ConnectionError(
             f"https://user:{STD_TOKEN}@std.test/x?api_key={STD_TOKEN} failed")))
@@ -152,32 +175,31 @@ def test_no_secret_in_snapshot_even_from_exception_urls(docker_ok, monkeypatch):
 
 
 def test_dns_failure_log_line_has_no_token(monkeypatch, caplog):
-    monkeypatch.setenv("DNS_SERVER_URL", "http://dns.test/api")
-    monkeypatch.setenv("DNS_SERVER_API_TOKEN", DNS_TOKEN)
+    monkeypatch.setenv("TECHNITIUM_API_TOKEN", DNS_TOKEN)
     monkeypatch.setattr(dns.requests, "get", mock.Mock(
         side_effect=requests.ConnectionError(
             f"Max retries exceeded with url: /api?token={DNS_TOKEN}&domain=a.b")))
     monkeypatch.setattr(dns._do_dns_update.retry, "sleep", lambda s: None)
     monkeypatch.setattr(dns.logger, "propagate", True)
     with caplog.at_level("ERROR", logger=dns.logger.name):
-        dns.register(container_fqdn="a.b", zone="b", value="h.c", container_name="c")
+        dns.TechnitiumBackend("http://dns.test/api", DNS_TOKEN).register(container_fqdn="a.b", zone="b", value="h.c", container_name="c")
     assert "DNS update failed for c" in caplog.text
     assert DNS_TOKEN not in caplog.text
 
 
 def test_notifier_register_records_success(monkeypatch):
-    monkeypatch.setenv("DNS_SERVER_URL", "http://dns.test/api")
-    monkeypatch.setenv("DNS_SERVER_API_TOKEN", DNS_TOKEN)
+    monkeypatch.setenv("TECHNITIUM_API_TOKEN", DNS_TOKEN)
     ok = requests.Response()
     ok.status_code = 200
     ok._content = b"{}"
     monkeypatch.setattr(dns.requests, "get", mock.Mock(return_value=ok))
-    dns.register(container_fqdn="a.b", zone="b", value="h.c", container_name="c")
+    dns.TechnitiumBackend("http://dns.test/api", DNS_TOKEN).register(container_fqdn="a.b", zone="b", value="h.c", container_name="c")
     monkeypatch.setattr(std.requests, "post", mock.Mock(return_value=ok))
     monkeypatch.setattr(std.requests, "get", mock.Mock(return_value=ok))
     std.register(container_name="web", docker_host="h")
     n = health.snapshot()[0]["notifiers"]
     assert n["dns"]["success_count"] == 1
+    assert n["dns"]["backends"]["technitium"]["success_count"] == 1
     assert n["service_tracker_dashboard"]["success_count"] == 1
 
 

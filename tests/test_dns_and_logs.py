@@ -8,7 +8,7 @@ import health
 import main
 from notifiers import technitium_dns as dns
 
-ADD_URL = "http://dns.test:5380/api/zones/records/add"
+BASE_URL = "http://dns.test:5380"
 TOKEN = "s3cr3t-token"
 FQDN = "web.example.com"
 VALUE = "host1.docker.example.com"
@@ -16,9 +16,7 @@ VALUE = "host1.docker.example.com"
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
-    monkeypatch.setenv("DNS_SERVER_URL", ADD_URL)
-    monkeypatch.setenv("DNS_SERVER_API_TOKEN", TOKEN)
-    monkeypatch.setattr(dns, "_warned_url", False)
+    monkeypatch.setenv("TECHNITIUM_API_TOKEN", TOKEN)  # for sanitize_error masking
     monkeypatch.setattr(dns._do_dns_update.retry, "sleep", lambda s: None)
 
 
@@ -37,8 +35,8 @@ def _get_body(cname=VALUE, ttl=300, name=FQDN):
         {"name": name, "type": "CNAME", "ttl": ttl, "rData": {"cname": cname}}]}}
 
 
-def _register():
-    dns.register(container_fqdn=FQDN, zone="example.com", value=VALUE,
+def _register(url=BASE_URL):
+    dns.TechnitiumBackend(url, TOKEN).register(container_fqdn=FQDN, zone="example.com", value=VALUE,
                  container_name="web", action="start")
 
 
@@ -65,7 +63,7 @@ def test_skip_when_unchanged(monkeypatch):
     monkeypatch.setattr(requests, "get", fake)
     _register()
     assert _adds(calls) == []
-    assert health._notifiers["dns"]["success_count"] == 1
+    assert health._notifiers["dns.technitium"]["success_count"] == 1
 
 
 def test_add_when_target_differs(monkeypatch):
@@ -90,7 +88,7 @@ def test_add_when_lookup_errors_and_no_token_logged(monkeypatch, caplog):
         _register()
     assert len(_adds(calls)) == 1
     assert TOKEN not in caplog.text
-    assert health._notifiers["dns"]["error_count"] == 0
+    assert health._notifiers["dns.technitium"]["error_count"] == 0
 
 
 def test_add_when_lookup_status_error(monkeypatch):
@@ -100,12 +98,49 @@ def test_add_when_lookup_status_error(monkeypatch):
     assert len(_adds(calls)) == 1
 
 
-def test_no_lookup_when_url_not_add_endpoint(monkeypatch):
-    monkeypatch.setenv("DNS_SERVER_URL", "http://dns.test:5380/custom")
+def test_lookup_runs_for_legacy_full_url(monkeypatch):
     fake, calls = _fake_get(_resp(_get_body()))
     monkeypatch.setattr(requests, "get", fake)
+    _register("http://dns.test:5380/api/zones/records/add")
+    assert calls == ["http://dns.test:5380/api/zones/records/get"]
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("http://dns:5380", "http://dns:5380"),
+    ("http://dns:5380/", "http://dns:5380"),
+    ("http://dns:5380/api/zones/records/add", "http://dns:5380"),
+    ("http://dns:5380/api/zones/records/add/", "http://dns:5380"),
+    ("http://proxy/technitium", "http://proxy/technitium"),
+    ("http://proxy/technitium/api/zones/records/add", "http://proxy/technitium"),
+    ("  http://dns:5380/ ", "http://dns:5380"),
+])
+def test_normalize_base_url(raw, expected):
+    assert dns.normalize_base_url(raw) == expected
+
+
+def test_proxy_prefix_preserved_in_requests(monkeypatch):
+    fake, calls = _fake_get(_resp(_get_body(cname="other.example.com")))
+    monkeypatch.setattr(requests, "get", fake)
+    _register("http://proxy/technitium/")
+    assert calls == ["http://proxy/technitium/api/zones/records/get",
+                     "http://proxy/technitium/api/zones/records/add"]
+
+
+def test_wire_params_unchanged(monkeypatch):
+    seen = {}
+
+    def fake(url, params=None, timeout=None):
+        if url.endswith("/records/get"):
+            return _resp({"status": "ok", "response": {"records": []}})
+        seen.update(params)
+        return _resp({"status": "ok"})
+
+    monkeypatch.setattr(requests, "get", fake)
     _register()
-    assert calls == ["http://dns.test:5380/custom"]
+    assert {k: v for k, v in seen.items() if k != "comments"} == {
+        "token": TOKEN, "domain": FQDN, "zone": "example.com", "type": "CNAME",
+        "ttl": 300, "overwrite": "true", "value": VALUE}
+    assert seen["comments"].startswith("Added by docker-api-notifier for web at ")
 
 
 def test_info_line_is_short_and_not_raw_json(monkeypatch, caplog):
@@ -126,8 +161,8 @@ def test_status_error_reply_is_failure(monkeypatch, caplog):
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert len(errors) == 1
     assert TOKEN not in caplog.text
-    assert health._notifiers["dns"]["error_count"] == 1
-    assert health._notifiers["dns"]["success_count"] == 0
+    assert health._notifiers["dns.technitium"]["error_count"] == 1
+    assert health._notifiers["dns.technitium"]["success_count"] == 0
 
 
 def test_notifier_modules_log_dispatch_at_debug(monkeypatch, caplog):
@@ -144,9 +179,10 @@ def test_notifier_modules_log_dispatch_at_debug(monkeypatch, caplog):
 def test_one_info_dispatch_line_per_notifier(caplog):
     from tests.test_dispatch import _container
     sd, dd = mock.Mock(), mock.Mock()
+    dd.name = "technitium"
     sd.image_info_supported.return_value = False
     with mock.patch.object(main, "service_tracker_dashboard", sd), \
-            mock.patch.object(main, "technitium_dns", dd), \
+            mock.patch.object(main, "DNS_BACKENDS", [dd]), \
             mock.patch.object(main, "STD_CONFIGURED", True), \
             caplog.at_level(logging.INFO):
         main.handle_container_event(_container(), "host", "start")

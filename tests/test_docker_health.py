@@ -67,7 +67,8 @@ def _container(health):
 def notifiers(monkeypatch):
     std, dns = mock.Mock(), mock.Mock()
     monkeypatch.setattr(main, "service_tracker_dashboard", std)
-    monkeypatch.setattr(main, "technitium_dns", dns)
+    dns.name = "technitium"
+    monkeypatch.setattr(main, "DNS_BACKENDS", [dns])
     monkeypatch.setattr(main, "STD_CONFIGURED", True)
     std.image_info_supported.return_value = False
     return std, dns

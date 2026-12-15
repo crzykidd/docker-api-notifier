@@ -13,7 +13,7 @@ propagate.
 
 Semantics: HTTP 200 / `"ok"` when Docker answers a ping and the event
 loop (once started) is running; HTTP 503 / `"unhealthy"` otherwise.
-Downstream (STD, Technitium) failures only show in the per-notifier
+Downstream (STD, DNS backends) failures only show in the per-notifier
 fields and never make the notifier unhealthy.
 
 Environment variables:
@@ -53,6 +53,7 @@ _ctx = {
     "refresh_interval": None,
     "interpreters": [],
     "docker_client": None,
+    "dns_backends": [],
 }
 _docker = {
     "last_event_at": None,
@@ -83,7 +84,8 @@ def reset():
     with _lock:
         _started = time.time()
         _ctx.update(version="unknown", host=None, refresh_enabled=False,
-                    refresh_interval=None, interpreters=[], docker_client=None)
+                    refresh_interval=None, interpreters=[], docker_client=None,
+                    dns_backends=[])
         _docker.update(last_event_at=None, events_seen=0, loop_state="not_started",
                        ping_at=None, ping_ok=False, server_version=None)
         _refresh["last_run_at"] = None
@@ -91,14 +93,15 @@ def reset():
 
 
 def configure(*, version=None, host=None, refresh_enabled=None,
-              refresh_interval=None, interpreters=None, docker_client=None):
+              refresh_interval=None, interpreters=None, docker_client=None, dns_backends=None):
     """Set static context shown in the snapshot. Only non-None args apply."""
     with _lock:
         for key, value in (("version", version), ("host", host),
                            ("refresh_enabled", refresh_enabled),
                            ("refresh_interval", refresh_interval),
                            ("interpreters", interpreters),
-                           ("docker_client", docker_client)):
+                           ("docker_client", docker_client),
+                           ("dns_backends", dns_backends)):
             if value is not None:
                 _ctx[key] = value
 
@@ -128,6 +131,14 @@ def record_success(notifier):
         n["last_success_at"] = _now_iso()
 
 
+def record_skip(notifier):
+    """A DNS overwrite-mode skip (a conflict left alone). Not an error."""
+    with _lock:
+        n = _notifiers.setdefault(notifier, _fresh_notifier())
+        n["skipped_conflicts"] = n.get("skipped_conflicts", 0) + 1
+        n["last_skipped_at"] = _now_iso()
+
+
 def sanitize_error(exc):
     """Short `ClassName: message`, with credentials scrubbed, <= 200 chars.
 
@@ -139,7 +150,8 @@ def sanitize_error(exc):
     text = re.sub(r"(?i)(token|key|secret|password)=[^&\s'\")]*", r"\1=***", text)
     text = re.sub(r"(https?://)[^/\s'\"@]*@", r"\1", text)
     text = re.sub(r"(https?://[^\s'\"?]*)\?[^\s'\")]*", r"\1", text)
-    for name in ("DNS_SERVER_API_TOKEN", "STD_API_TOKEN"):
+    for name in ("DNS_SERVER_API_TOKEN", "TECHNITIUM_API_TOKEN",
+                 "PIHOLE_PASSWORD", "STD_API_TOKEN"):
         secret = os.environ.get(name)
         if secret:
             text = text.replace(secret, "***")
@@ -181,6 +193,42 @@ def _docker_alive():
         return ok, _docker["server_version"]
 
 
+def _dns_rollup():
+    """`notifiers.dns`: roll-up across backends plus a per-backend section.
+
+    Backends record under "dns.<name>". Caller holds `_lock`.
+    """
+    names = list(_ctx["dns_backends"])
+    names += [k[4:] for k in _notifiers if k.startswith("dns.") and k[4:] not in names]
+    backends = {}
+    for name in names:
+        backends[name] = {
+            "configured": name in _ctx["dns_backends"],
+            "skipped_conflicts": 0,
+            "last_skipped_at": None,
+            **_notifiers.get(f"dns.{name}", _fresh_notifier()),
+        }
+    rollup = {
+        "configured": bool(_ctx["dns_backends"]),
+        "last_success_at": max((b["last_success_at"] for b in backends.values()
+                                if b["last_success_at"]), default=None),
+        "last_error_at": None,
+        "last_error": None,
+        "success_count": sum(b["success_count"] for b in backends.values()),
+        "error_count": sum(b["error_count"] for b in backends.values()),
+        "skipped_conflicts": sum(b["skipped_conflicts"] for b in backends.values()),
+        "last_skipped_at": max((b["last_skipped_at"] for b in backends.values()
+                                if b["last_skipped_at"]), default=None),
+    }
+    errored = [b for b in backends.values() if b["last_error_at"]]
+    if errored:
+        latest = max(errored, key=lambda b: b["last_error_at"])
+        rollup["last_error_at"] = latest["last_error_at"]
+        rollup["last_error"] = latest["last_error"]
+    rollup["backends"] = backends
+    return rollup
+
+
 def snapshot():
     """Build the health JSON body. Returns (body_dict, http_status)."""
     from notifiers import service_tracker_dashboard as std
@@ -213,11 +261,7 @@ def snapshot():
             "docker_permissions": docker_access.statuses(),
             "interpreters": list(_ctx["interpreters"]),
             "notifiers": {
-                "dns": {
-                    "configured": bool(os.environ.get("DNS_SERVER_URL")
-                                       and os.environ.get("DNS_SERVER_API_TOKEN")),
-                    **_notifiers.get("dns", _fresh_notifier()),
-                },
+                "dns": _dns_rollup(),
                 "service_tracker_dashboard": {
                     "configured": std.is_configured(),
                     "std_version": std_state.get("std_version"),

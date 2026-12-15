@@ -12,6 +12,8 @@
 #
 #   DNS_SERVER_URL=https://dns.example.com:53443/api/zones/records/add
 #   DNS_SERVER_API_TOKEN=<token of a Technitium user limited to your zone>
+#   PIHOLE_URL=http://pihole.example.com      # optional Pi-hole v6 (see below)
+#   PIHOLE_PASSWORD=<app password>
 #   STD_URL=https://std.example.com
 #   STD_API_TOKEN=<STD API token>
 #   TZ=America/Los_Angeles
@@ -41,6 +43,12 @@ services:
       DNS_SERVER_TYPE: Technitium
       DNS_SERVER_URL: ${DNS_SERVER_URL:-}
       DNS_SERVER_API_TOKEN: ${DNS_SERVER_API_TOKEN:-}
+      # Pi-hole v6 instead of (or alongside) Technitium: use an app password
+      # with webserver.api.app_sudo=true, or the admin password. Plain http://
+      # is simplest (TLS certificates are verified). Mount /config (below)
+      # to keep the restart marker across container recreation.
+      # PIHOLE_URL: ${PIHOLE_URL:-}
+      # PIHOLE_PASSWORD: ${PIHOLE_PASSWORD:-}
       STD_URL: ${STD_URL:-}
       STD_API_TOKEN: ${STD_API_TOKEN:-}
       STD_REFRESH_SECONDS: 120

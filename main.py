@@ -6,12 +6,13 @@ import time
 
 import docker
 
+import dns_backends
 import health
 import image_info
 import interpreter_loader
 import network_info
 from logging_setup import get_logger
-from notifiers import service_tracker_dashboard, technitium_dns
+from notifiers import service_tracker_dashboard
 from notifiers.service_tracker_dashboard import parse_bool
 
 logger = get_logger("main")
@@ -66,6 +67,10 @@ if not STD_CONFIGURED:
 STD_SEND_IMAGE_INFO = _parse_bool_env("STD_SEND_IMAGE_INFO", default=True)
 if STD_CONFIGURED and not STD_SEND_IMAGE_INFO:
     logger.info("STD_SEND_IMAGE_INFO is off — not sending image info to STD")
+
+# Active DNS backends (technitium, pihole), resolved once from env.
+# `"dns"` in `dockernotifier.notifiers` sends the record to every one.
+DNS_BACKENDS = dns_backends.resolve_backends()
 
 # Debug-only: re-load interpreters on every event instead of once at
 # startup. Not for production use; intended for iterating on YAML
@@ -263,11 +268,17 @@ def handle_container_event(container, docker_host, action):
 
         if container_fqdn and docker_domain and zone_label:
             logger.info(f"DNS notifier triggered for {container.name} on {action}")
-            technitium_dns.register(
+            if not DNS_BACKENDS:
+                logger.warning(
+                    f"No DNS backend configured; skipping DNS registration for {container.name}"
+                )
+            dns_backends.register_all(
+                DNS_BACKENDS,
                 **base_kwargs,
                 container_fqdn=container_fqdn,
                 zone=zone_label,
                 value=f"{docker_host}.{docker_domain}",
+                docker_domain=docker_domain,
             )
         else:
             logger.warning(f"Missing DNS label info for {container.name}, skipping DNS registration")
@@ -359,6 +370,7 @@ def _handle_sigterm(signum, frame):
     # As PID 1 in a container, Python gets no default SIGTERM action, so
     # `docker stop` would wait out the grace period and SIGKILL us.
     logger.info("SIGTERM received; shutting down")
+    dns_backends.shutdown_all(DNS_BACKENDS)
     sys.exit(0)
 
 
@@ -378,6 +390,7 @@ def main():
         refresh_enabled=STD_CONFIGURED,
         refresh_interval=STD_REFRESH_SECONDS if STD_CONFIGURED else None,
         interpreters=[i.name for i in INTERPRETER_LOAD_RESULT.interpreters],
+        dns_backends=[b.name for b in DNS_BACKENDS],
     )
     try:
         health.configure(docker_client=docker.from_env())
@@ -390,11 +403,15 @@ def main():
         service_tracker_dashboard.check_meta_at_startup()
 
     logger.info("Running boot-time scan of existing containers...")
-    for container in client.containers.list():
-        try:
-            handle_container_event(container, docker_host, action="boot")
-        except Exception as e:
-            logger.error(f"Failed to process container {container.name} on boot: {e}")
+    dns_backends.begin_boot_all(DNS_BACKENDS)
+    try:
+        for container in client.containers.list():
+            try:
+                handle_container_event(container, docker_host, action="boot")
+            except Exception as e:
+                logger.error(f"Failed to process container {container.name} on boot: {e}")
+    finally:
+        dns_backends.end_boot_all(DNS_BACKENDS)
 
     # The periodic loop re-reports containers to STD; it does nothing for
     # DNS (which only triggers on boot/start). Skip it entirely when STD
@@ -426,6 +443,7 @@ def main():
 
     finally:
         health.set_event_loop(False)
+        dns_backends.shutdown_all(DNS_BACKENDS)
 
 if __name__ == "__main__":
     main()

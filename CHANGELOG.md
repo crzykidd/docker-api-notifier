@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Pi-hole v6 DNS backend (local CNAME records), configured with
+  `PIHOLE_URL` + `PIHOLE_PASSWORD` (an app password with
+  `webserver.api.app_sudo=true`, or the admin password), or the legacy
+  `DNS_SERVER_*` pair with `DNS_SERVER_TYPE=pihole`. It can run alongside
+  Technitium; every `DNS_OVERWRITE` mode applies (a record is "ours" when
+  its target ends in `.<dockerdomain>`, since Pi-hole CNAMEs carry no
+  comment). Pi-hole restarts its DNS for about a second on every CNAME
+  change, so the boot scan saves its changes without restarting and applies
+  them with a single restart at the end; a marker file in `/config`
+  (`pihole-restart-pending`) finishes that restart on the next start if the
+  notifier stopped before it. Pi-hole v6 only. The CNAME target
+  (`<host>.<dockerdomain>`) must be a name Pi-hole itself serves: add a
+  Local DNS A record for each Docker host.
+- `DNS_OVERWRITE` (`all` | `owned` | `never`, default `all` = today's
+  behavior) controls whether a `dockernotifier.dns.*` label may replace a
+  DNS record that already exists. `owned` only replaces records this
+  notifier created (Technitium: the record comment starts with `Added by
+  docker-api-notifier`) and leaves hand-made CNAMEs and other record types
+  alone, closing the "a label can overwrite any record in the zone" gap;
+  `never` never replaces anything, so records also stop following a stack
+  that moves hosts. A skipped record is logged as a warning (not an error)
+  and counted in `/healthz` (`skipped_conflicts`, `last_skipped_at`, per
+  backend and rolled up). In `owned`/`never` a failed record lookup writes
+  nothing and counts as a DNS error (fail closed). An unrecognised value
+  logs a warning and acts as `never`.
+- `TECHNITIUM_URL` and `TECHNITIUM_API_TOKEN` configure the Technitium DNS
+  server. `TECHNITIUM_URL` takes the base URL (`http://dns:5380`); the old
+  full `.../api/zones/records/add` form still works, and a reverse-proxy
+  path prefix is kept. The unchanged-record check (skip `records/add` when
+  the CNAME already matches) now always runs, whatever shape the URL has.
+- DNS is now a list of backends internally, so one notifier can drive more
+  than one DNS server (Technitium and Pi-hole). A container's `dns`
+  opt-in sends its record to every configured backend; one backend failing
+  does not stop the others or STD.
+- `/healthz` `notifiers.dns` gains a `backends` section with the same
+  fields per backend (`technitium`, `pihole`). The existing `dns` keys remain, now
+  rolled up across backends.
+- `TECHNITIUM_API_TOKEN` and `PIHOLE_PASSWORD` are masked in
+  logs and `/healthz` error text.
+
+### Changed
+- `DNS_SERVER_TYPE` now selects which backend the `DNS_SERVER_URL` /
+  `DNS_SERVER_API_TOKEN` pair configures. Unset or `Technitium` keeps
+  today's behavior; any other free text still means Technitium, with a
+  startup warning. If `TECHNITIUM_URL`/`TECHNITIUM_API_TOKEN` and the
+  legacy pair are both set, the new variables win and a warning is logged.
+- The active DNS backends (names and URLs, never tokens) are logged once at
+  startup. A DNS-labelled container with no backend configured now logs one
+  warning per event instead of an error.
+
 ## [0.8.0] — 2026-12-13
 
 ### Added

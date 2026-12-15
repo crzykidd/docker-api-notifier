@@ -10,6 +10,8 @@ the state below changes.
   https://github.com/crzykidd/docker-api-notifier/releases/tag/v0.8.0).
   Images: `ghcr.io/crzykidd/docker-api-notifier:latest`, `:0.8.0`, `:0`
   (release build green).
+- **0.9.0 work (DNS backends, `DNS_OVERWRITE`, Pi-hole v6) is in
+  `[Unreleased]`, uncommitted on `dev`.**
 - **`dev` == `main` content-wise** (main has only the PR #36 merge commit
   on top). `[Unreleased]` in CHANGELOG is empty. No open PRs. Issues #35
   (docker_health) and #12 (ports — shipped long ago in v0.4.0) closed.
@@ -64,7 +66,8 @@ From the 2026-11-22 security review, ranked:
 1. Tokens over plaintext HTTP — `STD_URL` / `DNS_SERVER_URL` on
    em-dockha01 are bare-IP HTTP. Operator-side fix (HTTPS); docs already
    recommend it.
-2. **Labels can overwrite any DNS record** in the zone. Proposed fix: only
+2. **Labels can overwrite any DNS record** in the zone. *Addressed in
+   0.9.0 by `DNS_OVERWRITE=owned`.* Original proposed fix: only
    overwrite a record whose Technitium comment is "Added by
    docker-api-notifier" (needs a handoff prompt; touches
    `notifiers/technitium_dns.py`, tests, README, PRD, CHANGELOG).

@@ -5,6 +5,110 @@ workarounds — newest at top. One entry per decision.
 
 ---
 
+## 2026-12-15 — Pi-hole backend: v6 only, one boot transaction, ownership by target suffix
+
+- **v6 only.** The v5 `admin/api.php` API is not supported; Pi-hole Docker
+  images have been v6 since 2024.07. Auth is `POST /api/auth`, then the SID
+  in the `X-FTL-SID` header (never in a URL), one session reused, re-login
+  once on 401, `DELETE /api/auth` at shutdown.
+- **Boot transaction + marker.** Every `cnameRecords` change restarts
+  pihole-FTL, so the boot scan writes with `restart=false` and sends one
+  `restartdns` in `end_boot()`. `/config/pihole-restart-pending` is created
+  before the first unapplied write and removed only after the API answers
+  again, so a run that died first is finished by the next boot. A poll
+  timeout keeps it. No changes and no marker = no restart.
+- **Live events do not poll.** The event loop is single-threaded and STD
+  dispatch waits on it. A live replace is DELETE (`restart=false`, marker
+  created first) then PUT (`restart=true`, marker cleared); a failed PUT
+  leaves the marker for the next boot.
+- **Ownership by target suffix.** CNAME entries have no comment field, so
+  "ours" = target ends in `.<dockerdomain>`. Local DNS (`dns.hosts`) A/AAAA
+  entries are never ours. Rejected: a sidecar state file of created names
+  (drifts, needs its own cleanup).
+- **Retries.** PUT/DELETE are not idempotent, so each single request is
+  retried (connection/5xx only), never the sequence; 400 "Item already
+  present" on PUT and 404 on DELETE count as success.
+- **Live test (pihole/pihole:latest, throwaway container, web port on
+  127.0.0.1 only).** Confirmed: login 200 with `session.sid`;
+  `GET /api/config/dns/cnameRecords` = `{"config": {"dns": {"cnameRecords":
+  ["name,target,300", ...]}}, "took": ...}` (`dns/hosts` the same with
+  `hosts`); PUT 201; duplicate PUT 400 `"Item already present"`; DELETE 204,
+  missing 404 (empty body); the SID is accepted again after an FTL restart
+  (session restore) and a SID is only invalidated when `app_pwhash` is
+  changed. **Restart timing:** both `restartdns` (reply 200
+  `{"status":"success"}` came back normally, not a reset) and a
+  `restart=true` write reply immediately; the API then goes away about
+  1.1-1.3 s later and is back after about 2.0-2.2 s, so it is unreachable for
+  about 0.9 s. Polling straight after the reply would see the old process,
+  hence a 3 s grace before polling (measured boot flush end to end: 3.1 s).
+  A live write inside that second would fail on connect and is retried by
+  `with_retry`. **Permissions:** an app-password session with
+  `webserver.api.app_sudo=false` gets 403 on config writes ("The current app
+  session is not allowed to modify Pi-hole config settings
+  (webserver.api.app_sudo is false)"), reads work, and `restartdns` still
+  works for it; with `app_sudo=true` writes succeed. With
+  `webserver.api.allow_destructive=false` `restartdns` returns 403 ("Restarting
+  DNS is not allowed ... Check setting webserver.api.allow_destructive");
+  config writes still succeed. `GET /api/auth/app` generates a new password
+  on every call. **CNAME + `dns.hosts` at the same name:** both are accepted
+  (PUT 201); dnsmasq serves the CNAME and the local A record is shadowed
+  (an A query returns the CNAME chain and the target's address, never the
+  hosts address). So in `all` mode the CNAME wins and the notifier warns.
+  Nothing in the prompt's facts was wrong; the one addition is the grace
+  delay before polling.
+
+---
+
+## 2026-12-15 — `DNS_OVERWRITE`: three modes, typo means `never`, fail closed
+
+- **Three modes, not a bool.** A literal "never overwrite" breaks stacks
+  moving hosts (the record keeps pointing at the old host), so `owned`
+  exists as the middle ground; `never` is for operators who accept that.
+  Default `all` keeps today's behavior.
+- **Typo -> `never`.** It is a safety setting; a typo must not silently
+  mean "overwrite everything". Warned loudly at startup.
+- **Fail closed in `owned`/`never`.** A failed lookup writes nothing and is
+  recorded as a DNS error; in `all` the old fall-through (add with
+  `overwrite=true`) stays.
+- **Skips are not errors.** Warning + `skipped_conflicts` counter; the
+  backend stays "healthy" because it did what the operator asked.
+- **Shape.** `dns_backends.decide()` takes backend-supplied
+  `ExistingRecord`s (each with an `owned` bool) so Pi-hole reuses it with
+  its own ownership rule. The mode is set on each backend by
+  `resolve_backends()`, so `register()` still never reads env.
+- **Technitium race.** Creating in `owned`/`never` sends `overwrite=false`;
+  a reply whose error message contains "already exist" is a skip. Message
+  text is matched loosely and unverified against a live server.
+
+---
+
+## 2026-12-15 — DNS backends: per-backend env vars with a legacy alias, not a second notifier
+
+- **Why not run two notifier containers.** A second instance (one per DNS
+  server) would also report every container to STD, double-registering.
+  One notifier with a list of DNS backends keeps a single STD report.
+- **Env.** Each backend has its own pair (`TECHNITIUM_URL` +
+  `TECHNITIUM_API_TOKEN`, later `PIHOLE_URL` + `PIHOLE_PASSWORD`). The old
+  `DNS_SERVER_URL`/`DNS_SERVER_API_TOKEN` pair stays and feeds the backend
+  `DNS_SERVER_TYPE` names, so no existing install changes. Free-text
+  `DNS_SERVER_TYPE` (it was "informational") falls back to technitium with
+  a warning rather than disabling DNS. New vars win over legacy, with a
+  warning. Routing a container to a subset of backends via labels was
+  left out of scope.
+- **URL.** `TECHNITIUM_URL` is a base URL; the old full add URL is
+  normalised (trailing `/`, then trailing `/api/zones/records/add`
+  stripped; other path prefixes kept) and both `records/add` and
+  `records/get` are built from it. This removes the "URL shape unexpected,
+  skip the unchanged check" branch.
+- **Health.** Backends record under `dns.<name>`; `notifiers.dns` is
+  computed as a roll-up with a `backends` map, keeping the old keys.
+  `health.configure(dns_backends=[...])` supplies the configured set.
+- **Shutdown.** `shutdown_all` is idempotent because SIGTERM calls it and
+  the `SystemExit` then unwinds through `main()`'s `finally`, which calls it
+  again.
+
+---
+
 ## 2026-12-13 — `docker_health`: normalize `health_status` events, no dedupe
 
 - **Normalization.** Docker's event Action is `health_status: <status>`

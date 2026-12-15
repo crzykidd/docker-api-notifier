@@ -32,6 +32,9 @@
 | 0.22    | 2026-11-23 | Release prep for v0.7.1. §5 bumped to v0.7.1. Patch: the notifier exits cleanly on SIGTERM (`docker stop` no longer waits out the grace period); CI actions updated and Dependabot grouped into one weekly PR. No wire-contract change. |
 | 0.23    | 2026-12-13 | Unreleased (targets v0.8.0) — `docker_health` (Docker healthcheck result) sent to STD v0.14.0+, gated on STD's `/api/v1/meta` feature `docker_health` (API revision 9). New §9.6; §3.3 gains the `docker_health` kwarg; `health_status` container events now trigger the STD notifier. §10: "Health check of notifier itself" marked resolved (`/healthz`, v0.5.0). |
 | 0.24    | 2026-12-13 | Release prep for v0.8.0. §5 bumped to v0.8.0. Ships `docker_health` (Docker healthcheck result) to STD v0.14.0+, gated on the `docker_health` meta feature. Extends the wire contract (additive, gated). |
+| 0.27    | 2026-12-15 | Unreleased (targets v0.9.0) — §4: Pi-hole v6 DNS backend (`PIHOLE_URL` + `PIHOLE_PASSWORD`, or the legacy pair with `DNS_SERVER_TYPE=pihole`): local CNAMEs via the REST API, boot changes batched into one FTL restart with a `/config/pihole-restart-pending` marker, ownership by target suffix. "Pi-hole (planned)" removed. No STD wire-contract change. |
+| 0.26    | 2026-12-15 | Unreleased (targets v0.9.0) — §4: new `DNS_OVERWRITE` (`all`/`owned`/`never`) policy with the backend-neutral `decide()` helper, fail-closed lookups, and `skipped_conflicts` / `last_skipped_at` in `/healthz` `dns.backends`. No STD wire-contract change. |
+| 0.25    | 2026-12-15 | Unreleased (targets v0.9.0) — DNS becomes a list of pluggable backends (`dns_backends.py`: `DnsBackend` interface with `register` / `begin_boot` / `end_boot` / `shutdown`, an env-driven resolver, fan-out helpers). Technitium moves onto it with no wire change. New env vars `TECHNITIUM_URL` (base URL; full add URL still accepted) and `TECHNITIUM_API_TOKEN`; the legacy `DNS_SERVER_URL`/`DNS_SERVER_API_TOKEN` pair feeds the backend named by `DNS_SERVER_TYPE`. §3, §3.1, §3.3, §4 and §4.2 updated; `/healthz` `notifiers.dns` gains a per-backend `backends` section. No STD wire-contract change. |
 
 ---
 
@@ -153,6 +156,7 @@ startup (see §1.3 and §11).
 │  │                        │    │
 │  │   notifiers/           │    │
 │  │   ├─ technitium_dns    │    │
+│  │   │  (via dns_backends)│    │
 │  │   └─ service_tracker_  │    │
 │  │      dashboard         │    │
 │  └────┬───────────┬───────┘    │
@@ -172,6 +176,16 @@ startup (see §1.3 and §11).
   stdlib `ThreadingHTTPServer` in a daemon thread (`HEALTH_PORT`, default
   8080, `0` disables). `main.py` and each notifier's `register()` call its
   recorders. `healthcheck.py` is the Docker `HEALTHCHECK` probe.
+- **`dns_backends.py`** — the DNS backend list. Defines the `DnsBackend`
+  interface (`name`, `register(...)`, `begin_boot()`, `end_boot()`,
+  `shutdown()`), a registry (`register_backend_type`) mapping a backend
+  name to its env vars and factory, `resolve_backends()` (env -> active
+  backends, logged once, never a token) and the fan-out helpers
+  `register_all` / `begin_boot_all` / `end_boot_all` / `shutdown_all`,
+  which isolate one backend's failure from the others. `main.py` builds
+  `DNS_BACKENDS` once; `"dns"` in `dockernotifier.notifiers` sends the
+  record to every one. `begin_boot`/`end_boot` bracket the boot scan and
+  `shutdown` runs on SIGTERM and normal exit.
 - **`notifiers/<target>.py`** — one module per downstream system. Each
   exposes a `register(...)` function and owns its own retry policy,
   authentication, and payload shape.
@@ -218,7 +232,14 @@ that adding a new downstream target is a small, mechanical change.
 
 - One module per downstream system: `notifiers/<target>.py`.
 - The module exposes a single public function:
-  `register(**kwargs) -> None`.
+  `register(**kwargs) -> None`. DNS backends are the exception: they
+  implement the `DnsBackend` interface from `dns_backends.py` (a class
+  whose `register(*, container_fqdn, zone, value, docker_domain, **base_kwargs)`
+  follows the same rules below, plus `begin_boot` / `end_boot` / `shutdown`)
+  and call `register_backend_type(...)` at import. Credentials are passed
+  to the constructor, not read from env inside `register`. A backend
+  records health under `dns.<name>` (`DnsBackend.record_success` /
+  `record_error`).
 - The module owns its own auth handling, payload construction,
   and wire format. It does not own logging configuration or
   retry policy — both are shared.
@@ -320,6 +341,51 @@ Two reasons env vars + labels remain the default:
 
 Environment variables are documented in the `README.md`.
 
+**DNS backend env vars.** Each backend has its own pair, active when both
+are set: Technitium `TECHNITIUM_URL` (base URL; the old full
+`.../api/zones/records/add` form is accepted and a proxy path prefix kept)
++ `TECHNITIUM_API_TOKEN`; Pi-hole (v6 only) `PIHOLE_URL` (base URL; trailing `/`, `/admin`, `/api` stripped) + `PIHOLE_PASSWORD` (app password with `webserver.api.app_sudo=true`, or the admin password).
+The legacy `DNS_SERVER_URL` + `DNS_SERVER_API_TOKEN` pair feeds the backend
+named by `DNS_SERVER_TYPE` (unset / `technitium*` / unrecognised text ->
+technitium, the last with a warning; `pihole` / `pi-hole` -> pihole). A
+backend's own vars win over the legacy pair, with a warning. One backend
+per type.
+
+**DNS overwrite policy.** `DNS_OVERWRITE` = `all` (default) | `owned` |
+`never`, case-insensitive, one value for every backend; an unrecognised
+value warns and acts as `never`. Backend-neutral logic lives in
+`dns_backends.decide(mode, existing, target, ttl)` -> `create | noop |
+replace | skip`; a backend turns each record at the name into an
+`ExistingRecord(type, target, ttl, owned, disabled)` (it owns the
+ownership rule: Technitium = comment starts `Added by docker-api-notifier`;
+Pi-hole = CNAME target ends in `.<dockerdomain>`, local DNS A/AAAA never)
+and reports a skip through `DnsBackend.record_skip()`. Table: nothing
+there -> create; already our target and TTL -> no-op; otherwise `all`
+replaces, `owned` replaces only when every existing record is ours, `never`
+skips. Skips are warnings counted as `skipped_conflicts` / `last_skipped_at`
+in `/healthz` `dns.backends.<name>` (summed in the roll-up), not errors. In
+`owned`/`never` a failed lookup writes nothing and is a DNS error (fail
+closed); in `all` it falls through to the add. Technitium sends
+`overwrite=false` when creating in `owned`/`never`; an "already exists"
+reply is a skip.
+
+**Pi-hole backend** (`notifiers/pihole_dns.py`, v6 REST API only). Login
+`POST /api/auth` with the password, then the session id in the `X-FTL-SID`
+header (one session reused, re-login once on 401, `DELETE /api/auth` on
+shutdown). Records are `dns.cnameRecords` entries `"<fqdn>,<target>,300"`:
+list with `GET /api/config/dns/cnameRecords`, add with `PUT .../<url-encoded
+entry>` (duplicate = 400, tolerated), remove with `DELETE` (404 tolerated);
+replace = DELETE then PUT. `GET /api/config/dns/hosts` finds a local A/AAAA
+at the name. Every change restarts pihole-FTL (about 1 s with DNS, API and
+UI down), so between `begin_boot()` and `end_boot()` writes use
+`restart=false` and one `POST /api/action/restartdns` follows; the marker
+`/config/pihole-restart-pending` records unapplied changes (a leftover one
+forces the restart at the next boot). Live events write with `restart=true`
+and do not poll; `shutdown()` sends one `restartdns` if the marker exists,
+then logs out. A lookup failure never writes, in every mode. A 403 on a
+config write names `webserver.api.app_sudo`; on `restartdns`,
+`webserver.api.allow_destructive`.
+
 ### 4.1 Interpreter YAML loader (v0.4.0+)
 
 The notifier reads YAML files from two paths at startup:
@@ -356,13 +422,15 @@ the default with a warning) controls the `/healthz` endpoint served by
 host, Docker connection (cached `ping()`, <= 15 s), event/refresh-loop
 activity, loaded interpreters, and per-notifier `configured` /
 last-success / last-error / counts (the STD block also carries the cached
-`/api/v1/meta` gate state). HTTP 200 / `"ok"` when Docker answers and the
+`/api/v1/meta` gate state; the `dns` block is a roll-up across DNS backends
+with a per-backend `backends` map). HTTP 200 / `"ok"` when Docker answers and the
 event loop runs; 503 / `"unhealthy"` when Docker is unreachable.
-**Downstream (STD, Technitium) failures never make it unhealthy**: they
+**Downstream (STD, DNS server) failures never make it unhealthy**: they
 appear in the per-notifier fields only, so an auto-restart setup cannot
 restart-loop the notifier over another system's outage. Error strings are
-truncated to 200 chars and credential-scrubbed (the DNS token rides in a
-query string that `requests` echoes in exceptions). Unknown paths get a
+truncated to 200 chars and credential-scrubbed (the Technitium token rides in a
+query string that `requests` echoes in exceptions; `TECHNITIUM_API_TOKEN`,
+`PIHOLE_PASSWORD`, `DNS_SERVER_API_TOKEN` and `STD_API_TOKEN` values are masked). Unknown paths get a
 JSON 404; a bind failure logs an error and the notifier runs without the
 endpoint. The image declares `EXPOSE 8080` and a `HEALTHCHECK` running
 `healthcheck.py` (exits 0 when `HEALTH_PORT=0`). This is notifier-only
