@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-15
+
+**Highlight: Pi-hole support.** The notifier can now keep a Pi-hole v6
+server's local CNAME records in sync with your containers, either instead
+of Technitium or alongside it from the same notifier. This release also
+adds `DNS_OVERWRITE` to protect DNS records the notifier did not create.
+No STD wire-contract change.
+
 ### Added
 - Pi-hole v6 DNS backend (local CNAME records), configured with
   `PIHOLE_URL` + `PIHOLE_PASSWORD` (an app password with
@@ -435,7 +443,8 @@ Released.
 
 Initial public release.
 
-[Unreleased]: https://github.com/crzykidd/docker-api-notifier/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/crzykidd/docker-api-notifier/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/crzykidd/docker-api-notifier/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/crzykidd/docker-api-notifier/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/crzykidd/docker-api-notifier/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/crzykidd/docker-api-notifier/compare/v0.6.0...v0.7.0

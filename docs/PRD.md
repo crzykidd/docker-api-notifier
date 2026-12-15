@@ -36,6 +36,7 @@
 | 0.26    | 2026-12-15 | Unreleased (targets v0.9.0) — §4: new `DNS_OVERWRITE` (`all`/`owned`/`never`) policy with the backend-neutral `decide()` helper, fail-closed lookups, and `skipped_conflicts` / `last_skipped_at` in `/healthz` `dns.backends`. No STD wire-contract change. |
 | 0.27    | 2026-12-15 | Unreleased (targets v0.9.0) — §4: Pi-hole v6 DNS backend (`PIHOLE_URL` + `PIHOLE_PASSWORD`, or the legacy pair with `DNS_SERVER_TYPE=pihole`): local CNAMEs via the REST API, boot changes batched into one FTL restart with a `/config/pihole-restart-pending` marker, ownership by target suffix. "Pi-hole (planned)" removed. No STD wire-contract change. |
 | 0.28    | 2026-12-15 | Unreleased (targets v0.9.0) — §4: `DNS_SERVER_URL` / `DNS_SERVER_API_TOKEN` / `DNS_SERVER_TYPE` marked deprecated (still supported; staged removal: startup warning first, removal later). Compose examples switched to `TECHNITIUM_*`. Revision rows 0.25–0.27 put back in ascending order. No STD wire-contract change. |
+| 0.29    | 2026-12-15 | Release prep for v0.9.0. §5 bumped to v0.9.0. Ships rows 0.25–0.28: Pi-hole v6 DNS backend (headline), DNS as a list of pluggable backends (Technitium and Pi-hole together), `TECHNITIUM_URL`/`TECHNITIUM_API_TOKEN`, `DNS_OVERWRITE` (`all`/`owned`/`never`), per-backend `/healthz`, and the `DNS_SERVER_*` deprecation. No STD wire-contract change. |
 
 ---
 
@@ -456,9 +457,9 @@ gateway (e.g. `172.x.0.1`), which must then be listed.
 
 ---
 
-## 5. Current State (v0.8.0)
+## 5. Current State (v0.9.0)
 
-Tags shipped on `main`: v0.1.0 → v0.8.0. v0.3.0 (2026-05-12) resolved
+Tags shipped on `main`: v0.1.0 → v0.9.0. v0.3.0 (2026-05-12) resolved
 every issue listed in §5.2 below. v0.4.0 (2026-05-14) shipped the
 work originally scoped across three separate releases
 (v0.3.1 / v0.3.2 / v0.4.0); the consolidation is summarized in §7.
@@ -489,7 +490,11 @@ v0.7.1 (2026-11-23) makes the notifier exit cleanly on SIGTERM, so
 change. v0.8.0 (2026-12-13) sends each container's Docker healthcheck
 result (`docker_health`) to STD v0.14.0+ (only when `/api/v1/meta`
 advertises `docker_health`) and reports healthcheck transitions
-immediately via Docker's `health_status` event.
+immediately via Docker's `health_status` event. v0.9.0 (2026-12-15) adds a Pi-hole v6 DNS
+backend, lets one notifier drive Technitium and Pi-hole together, adds
+`DNS_OVERWRITE` (`all`/`owned`/`never`) and the per-backend
+`TECHNITIUM_*` / `PIHOLE_*` variables, and deprecates `DNS_SERVER_*`.
+No wire-contract change.
 
 ### 5.1 What works today
 
