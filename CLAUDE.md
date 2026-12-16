@@ -197,9 +197,17 @@ rule come from the `code-checkin-and-pr` snippet above. Project extension:
 
 ## Build Status
 
-Current shipped release: **v0.8.0** (latest tag on `main`).
+Current shipped release: **v0.9.0** (latest tag on `main`).
 
-Work in flight is under `[Unreleased]` in `CHANGELOG.md`. v0.8.0 extends
+Work in flight is under `[Unreleased]` in `CHANGELOG.md`. v0.9.0 adds
+Pi-hole v6 DNS support: DNS is now a list of pluggable backends
+(`dns_backends.py`; Technitium and Pi-hole can run together from one
+notifier), with per-backend env vars (`TECHNITIUM_URL` /
+`TECHNITIUM_API_TOKEN`, `PIHOLE_URL` / `PIHOLE_PASSWORD`; the
+`DNS_SERVER_*` names still work but are deprecated), `DNS_OVERWRITE`
+(`all`/`owned`/`never`), and per-backend `/healthz`. Pi-hole boot changes
+are applied with one FTL restart (marker file in `/config`). No STD
+wire-contract change. v0.8.0 extends
 the STD wire contract with `docker_health` (the container's Docker
 healthcheck result: starting/healthy/unhealthy/none), sent only to STD
 v0.14.0+ that advertises `docker_health` via `/api/v1/meta` (API revision
@@ -355,6 +363,8 @@ The notifier must keep older STD versions working:
 - Notifier v0.8.0 sends `docker_health` (Docker's healthcheck
   result: starting/healthy/unhealthy/none), gated on STD's `docker_health`
   feature (API revision 9); pairs with STD v0.14.0+. DNS never receives it.
+- Notifier v0.9.0 (Pi-hole DNS backend, `DNS_OVERWRITE`) has no STD
+  wire-contract change; it pairs with any STD that v0.8.0 does.
 
 ## Notifier Module Conventions
 

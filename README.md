@@ -17,7 +17,7 @@ on a host and fans out container events to multiple downstream notifiers.
 
 It was built to solve two specific problems in a homelab:
 
-- Keep a Technitium DNS server's records in sync with what's actually
+- Keep a Technitium or Pi-hole (v6) DNS server's records in sync with what's actually
   running on each Docker host.
 - Push container metadata (URLs, health-check flags, grouping, icons) to a
   self-hosted dashboard ([Service Tracker Dashboard](https://github.com/crzykidd/service-tracker-dashboard))
@@ -62,9 +62,11 @@ notifiers the container has opted in to via `dockernotifier.notifiers`.
 
 Supported notifiers today:
 
+- **Pi-hole DNS (v6)** — adds/updates a local CNAME record on container
+  start; see [Pi-hole DNS](#pi-hole-dns).
 - **Technitium DNS** — adds/updates a CNAME record on container start.
   If the record already points at the same target with the same TTL
-  (checked via `records/get`, derived from `DNS_SERVER_URL`), it is left
+  (checked via `records/get`, derived from the configured URL), it is left
   alone so the zone's SOA serial doesn't bump.
 - **Service Tracker Dashboard (STD)** — POSTs container metadata to
   STD's register endpoint.
@@ -85,15 +87,141 @@ notifier targets can be added without touching the core event loop.
 | `NOTIFIER_LOG_TO_STDOUT`  | No       | `1`     | Set to `0` to silence console output. Logs still go to `/config/notifier.log`. Replaces the per-notifier `DNS_LOG_TO_STDOUT` and `STD_LOG_TO_STDOUT` vars, which are no longer recognized. |
 | `HEALTH_PORT`             | No       | `8080`  | Port for the [`/healthz` health endpoint](#health-endpoint). Set to `0` to disable it (the image's `HEALTHCHECK` then always passes). A non-numeric value falls back to `8080`. |
 | `HEALTH_ALLOWED_IPS`      | No       | *(unset)* | Comma- and/or whitespace-separated IPs or CIDRs (e.g. `10.100.18.10, 10.100.20.0/24, fd00::/8`) allowed to read `/healthz`; everyone else gets `403`. Unset or empty = open to any client. Loopback is always allowed. See [Health endpoint](#health-endpoint). |
+| `DNS_OVERWRITE`           | No       | `all`   | Whether a label may replace an existing DNS record: `all`, `owned` or `never` (case-insensitive). Applies to every DNS backend. An unrecognised value logs a warning and acts as `never`. See [DNS overwrite modes](#dns-overwrite-modes). |
 | `HOST_NAME_OVERRIDE`      | No       | *host hostname* | Overrides the host name used as the DNS CNAME target (`<host>.<dockerdomain>`). If unset, the notifier reads the host's hostname from the `/etc/hostname` mount (falling back to the container's own hostname). Set this if running in WSL or other environments where the host has a different name than your DNS entries expect. |
 
 ### Technitium DNS
 
 | Variable                | Required | Description |
 |-------------------------|----------|-------------|
-| `DNS_SERVER_URL`        | Yes (for DNS) | Full URL to the Technitium add-record endpoint. |
-| `DNS_SERVER_API_TOKEN`  | Yes (for DNS) | API token for the DNS server. |
-| `DNS_SERVER_TYPE`       | No       | Optional descriptor (informational only). |
+| `TECHNITIUM_URL`        | Yes (for Technitium) | Base URL of the Technitium server, e.g. `http://dns.example.com:5380`. The old full `.../api/zones/records/add` URL is also accepted, and a reverse-proxy path prefix (`http://proxy/technitium`) is kept. |
+| `TECHNITIUM_API_TOKEN`  | Yes (for Technitium) | API token for the Technitium server. |
+| `DNS_SERVER_URL`        | Deprecated | Older name for the URL (base or full add URL). Still works; feeds the backend named by `DNS_SERVER_TYPE`. See [Migrating from `DNS_SERVER_*`](#migrating-from-dns_server_). |
+| `DNS_SERVER_API_TOKEN`  | Deprecated | Older name for the token / password. Needs `DNS_SERVER_URL`. |
+| `DNS_SERVER_TYPE`       | Deprecated | Which backend the `DNS_SERVER_URL` / `DNS_SERVER_API_TOKEN` pair configures. Unset or starting with `technitium` (any case) = Technitium. `pihole` or `pi-hole` = Pi-hole. Any other text is treated as Technitium with a startup warning. Not needed with the new variable names. |
+
+If both `TECHNITIUM_URL`/`TECHNITIUM_API_TOKEN` and the legacy pair are set,
+the `TECHNITIUM_*` values win and a warning is logged. The active DNS
+backends (name and URL, never the token) are logged once at startup. A
+container with the `dns` opt-in label is sent to every active backend.
+
+#### Migrating from `DNS_SERVER_*`
+
+`DNS_SERVER_URL`, `DNS_SERVER_API_TOKEN` and `DNS_SERVER_TYPE` are
+**deprecated** but still fully supported: an existing install keeps
+working with no change. A future release will first log a deprecation
+warning at startup, and only a later one will remove them; both steps will
+be announced in the CHANGELOG. New setups should use the per-backend names,
+and existing ones can switch at any time:
+
+| Today | Change to |
+|---|---|
+| `DNS_SERVER_TYPE=Technitium` (or unset) | remove it |
+| `DNS_SERVER_URL=http://dns:5380/api/zones/records/add` | `TECHNITIUM_URL=http://dns:5380` (the full URL also still works) |
+| `DNS_SERVER_API_TOKEN=<token>` | `TECHNITIUM_API_TOKEN=<token>` |
+| `DNS_SERVER_TYPE=pihole` + `DNS_SERVER_URL` / `DNS_SERVER_API_TOKEN` | `PIHOLE_URL` / `PIHOLE_PASSWORD`, and remove `DNS_SERVER_TYPE` |
+
+**Replace, don't add.** If the old and new names for the same server are
+both set, the new ones win and a warning is logged every start. After
+switching, the startup log line listing the active DNS backends should
+show the same server(s) as before.
+
+#### Running Technitium and Pi-hole together
+
+Set both servers' variables in the same notifier; there is no need for a
+second notifier container (which would also report every container to STD
+twice):
+
+```yaml
+      TECHNITIUM_URL: http://dns.example.com:5380
+      TECHNITIUM_API_TOKEN: ${TECHNITIUM_API_TOKEN}
+      PIHOLE_URL: http://pihole.example.com
+      PIHOLE_PASSWORD: ${PIHOLE_PASSWORD}
+      DNS_OVERWRITE: owned        # optional, see DNS overwrite modes
+```
+
+Every container with `dns` in `dockernotifier.notifiers` gets the same
+CNAME on both servers, using the same `dockernotifier.dns.*` labels. Each
+server succeeds or fails on its own: one being down does not stop the
+other or STD. An existing install on the deprecated names can simply add
+the two `PIHOLE_*` variables (the old pair keeps meaning Technitium); one
+deprecated pair can only configure one server.
+
+Check each server's results in `/healthz` under
+`notifiers.dns.backends.technitium` and `notifiers.dns.backends.pihole`
+(`last_success_at`, `last_error`, `skipped_conflicts`, ...). In the log,
+Pi-hole lines say `Pi-hole` or `(pihole)`; the startup line `DNS backends
+active: ...` lists both servers.
+
+### Pi-hole DNS
+
+Pi-hole **v6 only** (Docker images since 2024.07; the v5 `admin/api.php`
+API is not supported). The notifier writes local CNAME records
+(`dns.cnameRecords`) as `<name>,<host>.<dockerdomain>,300`. It can run
+alongside Technitium.
+
+| Variable          | Required | Description |
+|-------------------|----------|-------------|
+| `PIHOLE_URL`      | Yes (for Pi-hole) | Base URL, e.g. `http://pihole.example.com`. A trailing `/`, `/admin` or `/api` is stripped. Prefer plain `http://` on a trusted network: TLS certificates are verified, so an `https://` URL needs a certificate the container trusts. |
+| `PIHOLE_PASSWORD` | Yes (for Pi-hole) | An **app password** (Settings -> Web interface / API -> Configure app password) or the admin password. |
+
+The deprecated pair `DNS_SERVER_URL` + `DNS_SERVER_API_TOKEN` (the
+password) with `DNS_SERVER_TYPE=pihole` also works; prefer the names above.
+
+Things to know:
+
+- **App password needs `webserver.api.app_sudo=true`.** By default an app
+  password cannot change config and Pi-hole answers 403; the log says which
+  setting to change. Setting it (Settings -> All settings -> Webserver and
+  API) is the alternative to using the admin password. The "apply changes"
+  restart also needs `webserver.api.allow_destructive` (true by default).
+- **Pi-hole keeps one app password.** Generating a new one (in the web UI,
+  or `GET /api/auth/app`, which makes a new one on *every* call) replaces
+  the old one and ends its sessions, so the notifier starts getting 401s.
+  Generate it once, save it, and put the same value in `PIHOLE_PASSWORD`.
+- **The CNAME target must be local.** Pi-hole (dnsmasq) only serves a CNAME
+  whose target it knows itself, so add a *Local DNS record* (A) for
+  `<host>.<dockerdomain>` for each Docker host. The notifier does not
+  manage A records.
+- **Every change restarts Pi-hole's DNS** (about one second; DNS and the web
+  UI are unavailable). The boot scan batches all its changes into a single
+  restart. After boot, each changed record restarts it once; unchanged
+  records cause no write and no restart.
+- **Restart marker.** While changes are saved but not yet applied the
+  notifier keeps `/config/pihole-restart-pending`. If it stops before
+  restarting Pi-hole (crash, `docker stop`), the next start applies the
+  restart. Mount `/config` so the marker survives container recreation.
+- **A local DNS record at the same name** (Pi-hole "Local DNS Records") is
+  shadowed by the CNAME. `DNS_OVERWRITE=all` writes the CNAME anyway and
+  logs a warning; `owned` and `never` leave the name alone.
+- **Ownership for `DNS_OVERWRITE=owned`:** Pi-hole CNAMEs have no comment
+  field, so a CNAME is "ours" when its target ends in
+  `.<dockerdomain>` (the label value). Local DNS (A/AAAA) records are never
+  ours.
+
+### DNS overwrite modes
+
+`DNS_OVERWRITE` decides what happens when the name a label asks for
+already has a record:
+
+| Mode | No record | Already our target and TTL | Different target, created by the notifier | Different target or other record type, not ours |
+|---|---|---|---|---|
+| `all` (default) | create | no-op | replace | replace |
+| `owned` | create | no-op | replace | skip + warn |
+| `never` | create | no-op | skip + warn | skip + warn |
+
+- **Technitium ownership:** a record is "ours" when its comment starts with
+  `Added by docker-api-notifier`. Other record types at the name (A, AAAA,
+  ...) are never ours.
+- **Pi-hole ownership:** a CNAME is "ours" when its target ends in
+  `.<dockerdomain>`; Local DNS records are never ours (see
+  [Pi-hole DNS](#pi-hole-dns)).
+- A skip is a warning in the log and a `skipped_conflicts` count in
+  `/healthz` (per backend and rolled up), not an error.
+- In `owned` and `never`, if the lookup fails the notifier writes nothing
+  and records a DNS error (fail closed). In `all` it adds anyway, as before.
+- With `never`, a record is not moved when a stack moves to another host;
+  delete the old record by hand to let it be recreated.
 
 ### Service Tracker Dashboard
 
@@ -309,9 +437,11 @@ services:
     image: ghcr.io/crzykidd/docker-api-notifier:latest
     container_name: docker-api-notifier
     environment:
-      - DNS_SERVER_TYPE=Technitium
-      - DNS_SERVER_URL=http://dns.example.com:5380/api/zones/records/add
-      - DNS_SERVER_API_TOKEN=TOKENFROMDNSSERVER
+      - TECHNITIUM_URL=http://dns.example.com:5380
+      - TECHNITIUM_API_TOKEN=TOKENFROMDNSSERVER
+      # Pi-hole v6 (alongside or instead of Technitium):
+      # - PIHOLE_URL=http://pihole.example.com
+      # - PIHOLE_PASSWORD=APPPASSWORD
       - STD_URL=http://std.example.com:8815
       - STD_API_TOKEN=TOKENFROMSTDSERVER
       - TZ=America/Los_Angeles
@@ -442,7 +572,11 @@ if you probe from the host itself.
   "notifiers": {
     "dns": {"configured": true, "last_success_at": "2026-11-21T22:10:00Z",
             "last_error_at": null, "last_error": null,
-            "success_count": 10, "error_count": 0},
+            "success_count": 10, "error_count": 0,
+            "backends": {"technitium": {
+              "configured": true, "last_success_at": "2026-11-21T22:10:00Z",
+              "last_error_at": null, "last_error": null,
+              "success_count": 10, "error_count": 0}}},
     "service_tracker_dashboard": {
       "configured": true, "std_version": "0.12.0", "api_revision": 5,
       "image_info_supported": true,
@@ -458,7 +592,10 @@ if you probe from the host itself.
 - **200 / `"ok"`**: the Docker daemon answers (checked at most every 15 s) and
   the event loop is running.
 - **503 / `"unhealthy"`**: Docker is unreachable.
-- A **STD or Technitium outage does not make the notifier unhealthy**. It
+- `notifiers.dns` rolls up all DNS backends (`configured` is true when any
+  is active; counts are summed; last success/error are the latest across
+  backends); `backends` breaks the same fields out per backend.
+- A **STD or DNS server outage does not make the notifier unhealthy**. It
   shows in that notifier's `last_error*` / `error_count` fields while the
   endpoint stays 200, so an auto-restart setup won't restart-loop over
   someone else's outage.
@@ -546,7 +683,7 @@ Images are published to `ghcr.io/crzykidd/docker-api-notifier`. Docker Hub
 - `:latest` follows the `main` branch — CI-verified pre-release.
 - `:dev` follows the `dev` branch — work in progress.
 - `:sha-<short>` is published for every push for exact pinning.
-- Semver-tagged images (`:0.8.0`, `:0`) are published from GitHub Releases.
+- Semver-tagged images (`:0.9.0`, `:0`) are published from GitHub Releases.
 
 The running version is logged at startup
 (`Starting Docker API Notifier version X.Y.Z on host: ...`) and lives in

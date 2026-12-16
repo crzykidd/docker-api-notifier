@@ -33,7 +33,8 @@ def notifiers(monkeypatch):
     std = mock.Mock()
     dns = mock.Mock()
     monkeypatch.setattr(main, "service_tracker_dashboard", std)
-    monkeypatch.setattr(main, "technitium_dns", dns)
+    dns.name = "technitium"
+    monkeypatch.setattr(main, "DNS_BACKENDS", [dns])
     monkeypatch.setattr(main, "STD_CONFIGURED", True)
     monkeypatch.setattr(main, "STD_SEND_IMAGE_INFO", True)
     std.image_info_supported.return_value = True
